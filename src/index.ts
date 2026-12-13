@@ -8,6 +8,7 @@ import { makeLogger, pruneExpiredAudit } from './core/logger';
 import { adminRoutesOf, dispatchCron, dispatchUpdate } from './core/router';
 import type { FeatureManifest } from './core/router';
 import { handleAdmin } from './core/admin';
+import { adminEnabled, adminPath } from './core/admin';
 import { settingsAdminRoutes } from './core/settings-admin';
 import type { Env, TelegramUpdate } from './core/types';
 import { moderationFeature } from './features/moderation';
@@ -26,6 +27,48 @@ const FAVICON_PNG = Uint8Array.from([
   0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
   0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ]);
+
+/**
+ * Landing page for the worker root. The webhook only accepts POSTs, so a
+ * browser hitting `/` used to get a bare 405 "Method Not Allowed" — the exact
+ * symptom that made the panel look broken. Point humans (and any operator who
+ * guesses the root URL) at the panel instead.
+ */
+function landingPage(env: Env): Response {
+  const base = adminPath(env);
+  const panelReady = adminEnabled(env);
+  const panelNote = panelReady
+    ? `<p>Admin panel: <a href="${base}">${base}</a></p>`
+    : `<p>The admin panel is currently disabled. Set the <code>ADMIN_PANEL_TOKEN</code> secret to enable it (it is served at <code>${base}</code>).</p>`;
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Telegram moderation bot</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, sans-serif; max-width: 34rem;
+           margin: 4rem auto; padding: 0 1.5rem; line-height: 1.6; color: #1f2328; }
+    code { background: #f2f3f5; padding: .15em .35em; border-radius: 4px; font-size: .92em; }
+    a { color: #0969da; }
+  </style>
+</head>
+<body>
+  <h1>Telegram moderation bot</h1>
+  <p>This URL is the Telegram webhook endpoint and only accepts POST requests.</p>
+  ${panelNote}
+</body>
+</html>`;
+
+  return new Response(html, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
 
 /** Return the 1x1 transparent PNG as the favicon response. */
 function faviconResponse(): Response {
@@ -46,7 +89,8 @@ export default {
   ): Promise<Response> {
     // Admin panel routes (login, panel, feature-contributed APIs + the
     // cross-feature settings API). Only active when ADMIN_PANEL_TOKEN is set;
-    // otherwise falls through.
+    // when unset the panel path itself answers 404 (non-panel paths return null
+    // and fall through to the webhook below).
     const adminRes = await handleAdmin(
       request,
       env,
@@ -59,6 +103,12 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/favicon.ico') {
       return faviconResponse();
+    }
+
+    // A human opening the worker root in a browser gets a signpost instead of
+    // a bare 405; Telegram's webhook deliveries are POSTs and are untouched.
+    if (request.method === 'GET' && url.pathname === '/') {
+      return landingPage(env);
     }
 
     // Only accept POST webhook deliveries.

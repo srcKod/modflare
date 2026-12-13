@@ -41,17 +41,40 @@ export function adminPath(env: Env): string {
   return p.startsWith('/') ? p : `/${p}`;
 }
 
+/**
+ * Does `pathname` belong to the panel root (`base` itself or a child path)?
+ * A plain prefix test would also match unrelated siblings such as `/adminish`
+ * when the panel lives at `/admin`, so require a path-segment boundary.
+ */
+function isUnderPanelPath(pathname: string, base: string): boolean {
+  if (pathname === base) return true;
+  const prefix = base.endsWith('/') ? base : `${base}/`;
+  return pathname.startsWith(prefix);
+}
+
 /** Top-level router: returns a Response, or null if this path isn't ours. */
 export async function handleAdmin(
   request: Request,
   env: Env,
   featureRoutes: AdminRoute[],
 ): Promise<Response | null> {
-  if (!adminEnabled(env)) return null;
-
   const base = adminPath(env);
   const url = new URL(request.url);
-  if (!url.pathname.startsWith(base)) return null;
+  if (!isUnderPanelPath(url.pathname, base)) return null;
+
+  // The panel path is ours even when the panel is disabled. Returning null here
+  // would fall through to the webhook branch, which answers 405 "Method Not
+  // Allowed" for the browser's GET — implying a broken panel instead of an
+  // unconfigured one. Answer explicitly instead.
+  if (!adminEnabled(env)) {
+    return json(
+      {
+        error: 'Admin panel disabled',
+        hint: 'Set the ADMIN_PANEL_TOKEN secret to enable the panel.',
+      },
+      404,
+    );
+  }
 
   const rest = url.pathname.slice(base.length) || '/';
 
