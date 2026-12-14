@@ -47,6 +47,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Papers digests read plain, not technical**: the `papers` slot shared the
+  news prompt, whose "1-2 sentence factual summary" rule collapsed each abstract
+  into one dense mechanism clause — the post named the method and dropped the
+  result (81 published papers posts averaged 1,525 characters, ~310 per item).
+  Papers runs now use their own instruction: 3-4 short sentences per item
+  (420-580 chars), ordered as plain-language problem anchored by one exact
+  everyday analogy → what the researchers built → the single most concrete
+  number from the abstract → why it matters outside the lab, with jargon
+  glossed in ≤5 words and no invented figures. The analogy is guarded: it must
+  map exactly to the idea, must never replace the result, and is skipped rather
+  than forced when none fits. Paper titles are translated with model/benchmark
+  names kept in Latin script, which also fixes the inconsistency where some
+  posts translated titles and others left them in English. Structure, `s{n}`
+  links, inline italic sources and the 3,500-character cap are unchanged;
+  news/trending prompts are untouched.
 - **`NEWS_ENGINE` now appends to the headlines slot instead of being ignored**:
   scheduled runs pin their own engine set per slot, so the resolved
   `NEWS_ENGINE` value was discarded wholesale and the variable did nothing for
@@ -88,6 +103,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Dev-seed ignored the requested hour**: `runDigestFromHour` passed the chosen
+  hour only to `resolveDigestType`, while `runDigest` recomputed the slot key
+  from the wall clock — so seeding hour 9 at 13:00 reported `T09:headlines`,
+  but the draft row was written as `T13:headlines`, and the endpoint's
+  existing-slot pre-check tested a different key than the one written.
+  `runDigest` now accepts the caller's local-time parts (defaulting to the live
+  clock for the cron), so seed output matches the requested slot.
 - **LlamaParse key name**: the digest config read `LLAMAINDEX_APIKEY` from the
   environment while every deployment (and `.dev.vars.example`) set
   `LLAMAINDEX_API_KEY`, so `llamaKey` was always empty and the PDF/document
