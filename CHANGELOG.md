@@ -40,6 +40,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `body` is empty (an LLM generation failure, not a send failure) now
   returns a clear 409 message instead of sending an empty post to the
   channel. The user must discard the row and regenerate the slot.
+- **Admin panel and worker root no longer answer "Method Not Allowed"**:
+  `GET /admin` used to fall through to the webhook branch when
+  `ADMIN_PANEL_TOKEN` was unset, surfacing a misleading `405` for a browser
+  visit. The panel path now owns its namespace and returns an explicit
+  `404` ("Admin panel disabled") when the token is missing, and a panel at
+  e.g. `/admin` no longer swallows unrelated siblings such as `/adminish`.
+  `GET /` now serves a small landing page that links to the panel (or
+  explains how to enable it) instead of a bare `405`; Telegram's POST
+  webhook deliveries are unaffected.
 
 ## [1.1.0] — 2026-09-20
 
