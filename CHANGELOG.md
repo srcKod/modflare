@@ -49,6 +49,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GET /` now serves a small landing page that links to the panel (or
   explains how to enable it) instead of a bare `405`; Telegram's POST
   webhook deliveries are unaffected.
+- **Digest tab failing with "Digest stats failed (500)"**: the stats route
+  scans up to 200 published posts and loaded their reaction analytics with a
+  single `digest_post_id IN (?,?,…)` query — one bound parameter per post.
+  D1 caps bound parameters at 100 per statement, so the Digest tab broke
+  permanently once the channel crossed 100 published digests. The lookup is
+  now chunked below the cap, and the panel shows the server's actual error
+  message instead of only the status code.
 
 ## [1.1.0] — 2026-09-20
 

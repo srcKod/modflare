@@ -639,7 +639,15 @@ async function loadDigest(){
     const sr=await dgGet('/api/digest/stats?'+sp);
     const spub=document.getElementById('dg-published');
     const sstat=document.getElementById('dg-stats');
-    if(!sr.ok){warnNotice('Digest stats failed ('+sr.status+').');spub.innerHTML='<tr class="row-error"><td colspan="10">Failed to load.</td></tr>';return;}
+    if(!sr.ok){
+      // Surface the server's message: a bare status code hides the actual
+      // cause (e.g. a D1 query error), leaving the panel undebuggable.
+      const errBody=await sr.json().catch(()=>null);
+      const reason=errBody&&errBody.error?String(errBody.error):'';
+      warnNotice('Digest stats failed ('+sr.status+')'+(reason?': '+reason:'')+'.');
+      spub.innerHTML='<tr class="row-error"><td colspan="10">Failed to load'+(reason?' — '+esc(reason):'')+'.</td></tr>';
+      return;
+    }
     const st=await sr.json();
     const sm=st.summary||{};
     sstat.innerHTML=

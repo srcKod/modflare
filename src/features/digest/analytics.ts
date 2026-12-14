@@ -118,7 +118,47 @@ export function computeAnalytics(
 }
 
 /**
- * Load reaction analytics for a set of posts in one query. `publishedAt`
+ * Max ids per analytics query.
+ *
+ * D1 rejects any statement with more than 100 bound parameters (see
+ * developers.cloudflare.com/d1/platform/limits), and this query binds one `?`
+ * per post id. The stats route scans up to 200 published posts, so a single
+ * query grew past the limit as soon as the channel published its 101st digest
+ * — taking the whole Digest tab down with a 500 ("too many SQL variables").
+ * Chunk well under the cap so the query stays valid at any scan size.
+ */
+export const ANALYTICS_ID_CHUNK = 90;
+
+/** One chunked lookup of the reaction series, keyed by post id. */
+async function loadReactionRows(
+  db: D1Database,
+  ids: number[],
+): Promise<Map<number, StatRow[]>> {
+  const byPost = new Map<number, StatRow[]>();
+  for (let i = 0; i < ids.length; i += ANALYTICS_ID_CHUNK) {
+    const chunk = ids.slice(i, i + ANALYTICS_ID_CHUNK);
+    const placeholders = chunk.map(() => '?').join(',');
+    const res = await db
+      .prepare(
+        `SELECT digest_post_id, value, detail_json, captured_at
+         FROM digest_post_stats
+         WHERE metric = 'reactions' AND digest_post_id IN (${placeholders})
+         ORDER BY captured_at ASC`,
+      )
+      .bind(...chunk)
+      .all<StatRow>();
+    for (const row of res.results ?? []) {
+      if (row.digest_post_id == null) continue;
+      const list = byPost.get(row.digest_post_id) ?? [];
+      list.push(row);
+      byPost.set(row.digest_post_id, list);
+    }
+  }
+  return byPost;
+}
+
+/**
+ * Load reaction analytics for a set of posts. `publishedAt`
  * maps post id → publication ISO timestamp (velocity needs it).
  */
 export async function loadPostAnalytics(
@@ -129,23 +169,7 @@ export async function loadPostAnalytics(
   const out = new Map<number, PostAnalytics>();
   if (!posts.length) return out;
   const ids = posts.map((p) => p.id);
-  const placeholders = ids.map(() => '?').join(',');
-  const res = await db
-    .prepare(
-      `SELECT digest_post_id, value, detail_json, captured_at
-       FROM digest_post_stats
-       WHERE metric = 'reactions' AND digest_post_id IN (${placeholders})
-       ORDER BY captured_at ASC`,
-    )
-    .bind(...ids)
-    .all<StatRow>();
-  const byPost = new Map<number, StatRow[]>();
-  for (const row of res.results ?? []) {
-    if (row.digest_post_id == null) continue;
-    const list = byPost.get(row.digest_post_id) ?? [];
-    list.push(row);
-    byPost.set(row.digest_post_id, list);
-  }
+  const byPost = await loadReactionRows(db, ids);
   for (const p of posts) {
     out.set(
       p.id,
