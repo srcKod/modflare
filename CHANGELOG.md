@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Digest panel page numbers**: the Published table now renders a page-number
+  strip (first, last, current ±2, with ellipses) so a page can be selected
+  directly instead of clicking *Next* repeatedly. The API now returns
+  `total_pages` / `has_prev` alongside the existing `has_more`.
+- **Dismiss failed digest runs**: failed rows were permanent — retry only makes
+  sense while a run's news is still current, so stale failures accumulated
+  with no way to clear them. Each failed row now has a *Discard* action, and a
+  bulk *Clean up stale failed runs* control dismisses every failure older than
+  N days (default 7). Both mark rows `discarded` rather than deleting them, so
+  slot uniqueness and the audit trail survive; bulk cleanup writes one
+  `news_failed_cleanup` audit row.
+
 ### Changed
 
 - **Safe (unflagged) moderation verdicts are no longer written to the audit
@@ -49,6 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GET /` now serves a small landing page that links to the panel (or
   explains how to enable it) instead of a bare `405`; Telegram's POST
   webhook deliveries are unaffected.
+- **Digest tab failing with "Digest stats failed (500)"**: the stats route
+  scans up to 200 published posts and loaded their reaction analytics with a
+  single `digest_post_id IN (?,?,…)` query — one bound parameter per post.
+  D1 caps bound parameters at 100 per statement, so the Digest tab broke
+  permanently once the channel crossed 100 published digests. The lookup is
+  now chunked below the cap, and the panel shows the server's actual error
+  message instead of only the status code.
 
 ## [1.1.0] — 2026-09-20
 

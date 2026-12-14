@@ -529,7 +529,34 @@ function dgSetLoading(btn,on){
 }
 /* Digest filter state (applies to Published server-side; drafts client-side). */
 let dgPage=1;
+let dgTotalPages=1;
 const DG_PER_PAGE=20;
+/**
+ * Page-number strip: first, last, current ±2, with ellipses for the gaps.
+ * Lets an operator jump straight to page 8 instead of pressing Next eight
+ * times, while keeping the control short on large result sets.
+ */
+function dgRenderPages(totalPages){
+  dgTotalPages=Math.max(1,totalPages||1);
+  const wrap=document.getElementById('dg-pages');
+  if(!wrap)return;
+  const win=new Set([1,dgTotalPages]);
+  for(let p=dgPage-2;p<=dgPage+2;p++){if(p>=1&&p<=dgTotalPages)win.add(p);}
+  const pages=[...win].sort((a,b)=>a-b);
+  let html='';
+  let prev=0;
+  for(const p of pages){
+    if(prev&&p-prev>1)html+='<span class="dg-gap">…</span>';
+    html+='<button type="button" class="dg-page'+(p===dgPage?' is-current':'')+'" data-dg-goto="'+p+'"'+
+      (p===dgPage?' aria-current="page"':'')+'>'+p+'</button>';
+    prev=p;
+  }
+  wrap.innerHTML=html;
+  wrap.querySelectorAll('[data-dg-goto]').forEach(b=>b.addEventListener('click',()=>{
+    const p=Number(b.getAttribute('data-dg-goto'));
+    if(p>=1&&p<=dgTotalPages&&p!==dgPage){dgPage=p;loadDigest();}
+  }));
+}
 function dgFilterParams(){
   const p=new URLSearchParams();
   const g=(id)=>document.getElementById(id).value;
@@ -621,10 +648,21 @@ async function loadDigest(){
         '<td class="mono">'+esc(fmtT(row.run_at))+'</td>'+
         '<td class="mono">'+esc(row.body_len||0)+' ch</td>'+
         (row.status==='failed'
-          ?'<td><button type="button" class="details-btn" data-dg-retry="'+row.id+'" title="'+esc(row.error||'Re-send this failed post')+'">Retry</button></td>'
+          ?'<td class="dg-actions">'+
+             '<button type="button" class="details-btn" data-dg-retry="'+row.id+'" title="'+esc(row.error||'Re-send this failed post')+'">Retry</button>'+
+             '<button type="button" class="details-btn dg-danger" data-dg-discard="'+row.id+'" title="Dismiss this failed run — stale news cannot be retried meaningfully">Discard</button>'+
+           '</td>'
           :'<td><button type="button" class="details-btn" data-dg-edit="'+row.id+'">Edit</button></td>')+
       '</tr>').join('');
       tbody.querySelectorAll('[data-dg-edit]').forEach(b=>b.addEventListener('click',()=>openEditor(Number(b.getAttribute('data-dg-edit')))));
+      tbody.querySelectorAll('[data-dg-discard]').forEach(b=>b.addEventListener('click',async()=>{
+        const id=Number(b.getAttribute('data-dg-discard'));
+        if(!window.confirm('Discard failed digest #'+id+'? The row is marked discarded and leaves this list; the audit log keeps the record.'))return;
+        const r=await dgPost('/api/digest/drafts/'+id+'/discard');
+        const dd=await r.json().catch(()=>({}));
+        dgToast(r.ok?'Discarded #'+id:'Discard failed: '+(dd.error||r.status),r.ok?'ok':'warn');
+        loadDigest();
+      }));
       tbody.querySelectorAll('[data-dg-retry]').forEach(b=>b.addEventListener('click',async()=>{
         const id=Number(b.getAttribute('data-dg-retry'));
         if(!window.confirm('Re-send failed digest #'+id+' to the channel?'))return;
@@ -639,7 +677,15 @@ async function loadDigest(){
     const sr=await dgGet('/api/digest/stats?'+sp);
     const spub=document.getElementById('dg-published');
     const sstat=document.getElementById('dg-stats');
-    if(!sr.ok){warnNotice('Digest stats failed ('+sr.status+').');spub.innerHTML='<tr class="row-error"><td colspan="10">Failed to load.</td></tr>';return;}
+    if(!sr.ok){
+      // Surface the server's message: a bare status code hides the actual
+      // cause (e.g. a D1 query error), leaving the panel undebuggable.
+      const errBody=await sr.json().catch(()=>null);
+      const reason=errBody&&errBody.error?String(errBody.error):'';
+      warnNotice('Digest stats failed ('+sr.status+')'+(reason?': '+reason:'')+'.');
+      spub.innerHTML='<tr class="row-error"><td colspan="10">Failed to load'+(reason?' — '+esc(reason):'')+'.</td></tr>';
+      return;
+    }
     const st=await sr.json();
     const sm=st.summary||{};
     sstat.innerHTML=
@@ -670,9 +716,11 @@ async function loadDigest(){
       '</tr>';
     }).join(''):'<tr class="empty"><td colspan="10">Nothing published yet.</td></tr>';
     document.getElementById('dg-page-info').textContent=
-      'Page '+dgPage+' · '+(st.posts||[]).length+' of '+st.total+(st.has_more?' (more)':'');
+      'Page '+dgPage+' of '+(st.total_pages||1)+' · '+(st.posts||[]).length+' of '+st.total+
+      (st.partial?' (first 2000 scanned)':'');
     document.getElementById('dg-prev').disabled=dgPage<=1;
     document.getElementById('dg-next').disabled=!st.has_more;
+    dgRenderPages(st.total_pages||1);
     // Settings as readable key/value rows
     const setr=await dgGet('/api/digest/settings');
     if(setr.ok){
@@ -810,6 +858,17 @@ document.getElementById('dg-apply').addEventListener('click',dgApply);
 });
 document.getElementById('dg-prev').addEventListener('click',()=>{if(dgPage>1){dgPage--;loadDigest();}});
 document.getElementById('dg-next').addEventListener('click',()=>{if(!document.getElementById('dg-next').disabled){dgPage++;loadDigest();}});
+// Bulk dismiss stale failed runs. Failed rows can only be retried while their
+// news is still current, so old failures pile up with no per-row cleanup.
+document.getElementById('dg-cleanup').addEventListener('click',async()=>{
+  const days=Math.max(1,parseInt(document.getElementById('dg-cleanup-days').value,10)||7);
+  if(!window.confirm('Mark all failed digest runs older than '+days+' days as discarded?'))return;
+  const r=await dgPost('/api/digest/cleanup',{older_than_days:days});
+  const dd=await r.json().catch(()=>({}));
+  if(!r.ok){dgToast('Cleanup failed: '+(dd.error||r.status),'warn');return;}
+  dgToast(dd.dismissed?('Dismissed '+dd.dismissed+' stale failed run(s).'):'No failed runs older than '+days+' days.','ok');
+  loadDigest();
+});
 document.getElementById('dg-refresh').addEventListener('click',()=>{
   closeEditor();   // a stale editor open across a refresh shows old state (§23.4)
   loadDigest();

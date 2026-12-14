@@ -134,9 +134,15 @@ async function handleDigestAction(
   // Status gate per action: save/publish/discard need a draft; retry needs a
   // failed row (plan §11.4's regenerate promise for failed sends). Anything
   // else is final.
-  const needDraft = action === 'save' || action === 'publish' || action === 'discard';
+  // Discard also applies to failed rows: a failed run has no way back (retry
+  // only makes sense while the news is still fresh) and would otherwise
+  // accumulate in the panel forever with no dismiss action.
+  const needDraft = action === 'save' || action === 'publish';
   if (needDraft && row.status !== 'draft') {
     return json({ error: `Row is ${row.status}; only drafts are mutable` }, 409);
+  }
+  if (action === 'discard' && row.status !== 'draft' && row.status !== 'failed') {
+    return json({ error: `Row is ${row.status}; only drafts and failed rows can be discarded` }, 409);
   }
   if (action === 'retry' && row.status !== 'failed') {
     return json({ error: `Row is ${row.status}; only failed rows can retry` }, 409);
@@ -170,14 +176,20 @@ async function handleDigestAction(
 
   if (action === 'discard') {
     await env.DB.prepare(
-      `UPDATE digest_posts SET status = 'discarded' WHERE id = ? AND status = 'draft'`,
+      `UPDATE digest_posts SET status = 'discarded', error = NULL
+       WHERE id = ? AND status IN ('draft', 'failed')`,
     )
       .bind(id)
       .run();
-    await logger.info('news_draft_discarded', {
-      chat_id: Number(row.target_chat_id) || null,
-      extra: { postId: id, slot: row.slot_key },
-    });
+    await logger.info(
+      // Failed rows are dismissed, not silently erased: the audit entry is the
+      // lasting record that a run failed and was cleaned up.
+      row.status === 'failed' ? 'news_failed_discarded' : 'news_draft_discarded',
+      {
+        chat_id: Number(row.target_chat_id) || null,
+        extra: { postId: id, slot: row.slot_key, priorStatus: row.status },
+      },
+    );
     return json({ ok: true, action: 'discard' });
   }
 
@@ -307,11 +319,26 @@ async function handleDigestSeed(
 }
 
 /**
+ * Row window for unfiltered browsing. Pagination needs only enough rows to
+ * reach the requested page, so this is a floor, not a ceiling; the real total
+ * comes from a COUNT(*) query.
+ */
+const STATS_SCAN_LIMIT = 200;
+
+/**
+ * Row window when a presentation-time filter (min reactions / trend) is active.
+ * Those filters need analytics, so they cannot run in SQL — the scan must hold
+ * the whole candidate set to paginate it correctly. Bounded so a runaway table
+ * can't blow the Worker's CPU/memory budget.
+ */
+const STATS_FILTERED_SCAN_LIMIT = 2000;
+
+/**
  * Published-posts view with the Digest filter bar (plan §23.2): domain /
  * type / slot tag / date range / status / min reactions / trend — all
  * server-side. Trend and min_reactions depend on presentation-time analytics,
- * so the scan window (200 latest) is fetched, decorated, filtered, then
- * paginated.
+ * so those filters are applied after the scan; `total` still comes from SQL so
+ * the panel can show an accurate count and real page numbers.
  */
 async function handleDigestStats(request: Request, env: Env): Promise<Response> {
   if (!env.DB) return json({ error: 'D1 not configured' }, 500);
@@ -353,13 +380,31 @@ async function handleDigestStats(request: Request, env: Env): Promise<Response> 
     }
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
+    // Presentation-time filters (min_reactions / trend) depend on computed
+    // analytics, so they cannot be pushed into SQL. When either is active the
+    // scan has to cover the whole filtered set, otherwise the totals and page
+    // numbers would describe only the newest slice.
+    const minRx = minReactionsValue(q);
+    const trendFilter = (q.get('trend') || '').trim();
+    const usesPresentationFilter =
+      minRx > 0 || (Boolean(trendFilter) && trendFilter !== 'all');
+
+    const page = Math.max(1, Number(q.get('page')) || 1);
+    const perPage = Math.min(100, Math.max(1, Number(q.get('per_page')) || 20));
+
+    // Rows fetched for this request. Unfiltered browsing only needs enough to
+    // cover the requested page; a presentation filter needs the full set.
+    const scanLimit = usesPresentationFilter
+      ? STATS_FILTERED_SCAN_LIMIT
+      : Math.max(STATS_SCAN_LIMIT, page * perPage);
+
     const scan = await env.DB.prepare(
       `SELECT dp.id, dp.title, dp.type, dp.domain, dp.published_at,
               dp.message_id, dp.target_chat_id, dp.edited_at, dp.body, dp.slot_key
        FROM digest_posts dp ${where}
-       ORDER BY dp.published_at DESC LIMIT 200`,
+       ORDER BY dp.published_at DESC LIMIT ?`,
     )
-      .bind(...binds)
+      .bind(...binds, scanLimit)
       .all<{
         id: number;
         title: string | null;
@@ -379,9 +424,6 @@ async function handleDigestStats(request: Request, env: Env): Promise<Response> 
     const signals = parseReactionSignals(env.NEWS_REACTION_SIGNALS);
     const analytics = await loadPostAnalytics(env.DB, rows, signals);
 
-    // Presentation-time filters (need computed analytics).
-    const minRx = minReactionsValue(q);
-    const trendFilter = (q.get('trend') || '').trim();
     const kept = rows.filter((r) => {
       const a = analytics.get(r.id) ?? null;
       if (minRx > 0 && (a?.total ?? 0) < minRx) return false;
@@ -391,9 +433,29 @@ async function handleDigestStats(request: Request, env: Env): Promise<Response> 
       return true;
     });
 
-    const page = Math.max(1, Number(q.get('page')) || 1);
-    const perPage = Math.min(100, Math.max(1, Number(q.get('per_page')) || 20));
-    const slice = kept.slice((page - 1) * perPage, (page - 1) * perPage + perPage);
+    // Total comes from SQL, not from the scan window: the old code reported
+    // `kept.length` (capped at 200), so "Published" silently stopped growing
+    // once the channel passed 200 posts. With a presentation filter the true
+    // total is unknowable without the full set, so report the rows we saw and
+    // flag that the number is a lower bound.
+    let total: number;
+    let partial = false;
+    if (usesPresentationFilter) {
+      total = kept.length;
+      partial = rows.length >= STATS_FILTERED_SCAN_LIMIT;
+    } else {
+      const countRow = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM digest_posts dp ${where}`,
+      )
+        .bind(...binds)
+        .first<{ n: number }>();
+      total = countRow?.n ?? rows.length;
+    }
+
+    // Paginate before mapping so a deep page doesn't build rows it discards.
+    const offset = (page - 1) * perPage;
+    const slice = kept.slice(offset, offset + perPage);
+    const totalPages = Math.max(1, Math.ceil(total / perPage));
 
     const posts = slice.map((r) => ({
       id: r.id,
@@ -432,12 +494,15 @@ async function handleDigestStats(request: Request, env: Env): Promise<Response> 
 
     return json({
       posts,
-      total: kept.length,
+      total,
       page,
       per_page: perPage,
-      has_more: page * perPage < kept.length,
+      total_pages: totalPages,
+      has_prev: page > 1,
+      has_more: offset + posts.length < total,
+      partial,
       summary: {
-        published: kept.length,
+        published: total,
         reactions: sumRx,
         pos: sumPos,
         neg: sumNeg,
@@ -455,6 +520,55 @@ async function handleDigestStats(request: Request, env: Env): Promise<Response> 
 function minReactionsValue(q: URLSearchParams): number {
   const n = Number((q.get('min_reactions') || '0').trim());
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/** Default age past which a failed digest run is considered stale. */
+export const STALE_FAILED_AFTER_DAYS = 7;
+const STALE_FAILED_MAX_DAYS = 365;
+
+/** Clamp a requested cleanup age to 1..365 days. */
+export function staleAfterDays(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return STALE_FAILED_AFTER_DAYS;
+  return Math.min(STALE_FAILED_MAX_DAYS, Math.floor(n));
+}
+
+/**
+ * Bulk-dismiss failed digest runs older than N days.
+ *
+ * A failed run can only be retried while its news is still current, so old
+ * failures accumulate forever. They are marked `discarded` rather than deleted
+ * so the audit trail and slot uniqueness survive; every cleanup writes one
+ * audit row so a bulk change is never silent.
+ */
+async function handleDigestCleanup(env: Env, request: Request): Promise<Response> {
+  if (!env.DB) return json({ error: 'D1 not configured' }, 500);
+  let body: { older_than_days?: unknown } = {};
+  try {
+    body = (await request.json()) as { older_than_days?: unknown };
+  } catch {
+    // No body is fine — fall back to the default threshold.
+  }
+  const days = staleAfterDays(body.older_than_days);
+  const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+  try {
+    const res = await env.DB.prepare(
+      `UPDATE digest_posts SET status = 'discarded', error = NULL
+       WHERE status = 'failed' AND run_at < ?`,
+    )
+      .bind(cutoff)
+      .run();
+    const dismissed = res.meta?.changes ?? 0;
+    if (dismissed > 0) {
+      await makeLogger(env).info('news_failed_cleanup', {
+        reason: `older_than_${days}d`,
+        extra: { dismissed, cutoff },
+      });
+    }
+    return json({ ok: true, dismissed, older_than_days: days, cutoff });
+  } catch (err) {
+    return json({ error: `cleanup failed: ${err}` }, 500);
+  }
 }
 
 /**
@@ -580,5 +694,13 @@ export const digestAdminRoutes: AdminRoute[] = [
     },
   },
   { method: 'GET', rest: '/api/digest/stats', handler: (request, env) => handleDigestStats(request, env) },
+  {
+    method: 'POST',
+    rest: '/api/digest/cleanup',
+    handler: async (request, env) => {
+      if (!csrfOk(request)) return json({ error: 'CSRF check failed' }, 403);
+      return handleDigestCleanup(env, request);
+    },
+  },
   { method: 'GET', rest: '/api/digest/settings', handler: (_q, env) => handleDigestSettings(env) },
 ];

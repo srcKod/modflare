@@ -30,6 +30,21 @@ td .mono{font-family:ui-monospace,monospace;font-size:.75rem}
 .pagination button{padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer}
 .pagination button:disabled{opacity:.4;cursor:default}
 .pagination .info{color:var(--muted);font-size:.85rem}
+/* Page-number strip: jump straight to a page instead of clicking Next n times. */
+.dg-pages{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+.dg-pages .dg-page{padding:4px 9px;min-width:32px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer;font-size:.85rem}
+.dg-pages .dg-page:hover{background:#eff6ff}
+.dg-pages .dg-page.is-current{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600;cursor:default}
+.dg-pages .dg-gap{color:var(--muted);padding:0 2px;font-size:.85rem}
+/* Failed rows: side-by-side Retry/Discard. */
+.dg-actions{display:flex;gap:6px;align-items:center;white-space:nowrap}
+.details-btn.dg-danger{color:#b91c1c;border-color:#fecaca}
+.details-btn.dg-danger:hover{background:#fef2f2;border-color:#fca5a5}
+/* Stale-failed cleanup controls under the drafts table. */
+.dg-cleanup{display:flex;gap:8px;align-items:center;margin:10px 0 4px;flex-wrap:wrap}
+.dg-cleanup button{padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer;font-size:.85rem}
+.dg-cleanup button:hover{background:#eff6ff}
+.dg-cleanup input{padding:4px 6px;border:1px solid var(--line);border-radius:6px}
 a.logout{color:#2563eb;text-decoration:none;font-size:.9rem}
 
 /* Tabs: Audit log | Bot queue */
