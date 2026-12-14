@@ -547,19 +547,54 @@ export function describeEngineSkips(skipped: string[]): {
 }
 
 /**
- * Human summary + hints for a failed-engine set. Pure (unit-tested) so the
- * audit row explains itself: which backends died and what each likely means.
+ * How badly a run was degraded by engine failures.
+ *
+ *  - `partial` — at least one engine still contributed candidates, so the
+ *    digest was built but with less coverage than configured.
+ *  - `total`   — every attempted engine failed or returned nothing; any post
+ *    that follows came from history, not from this gather.
+ *
+ * The old reason string ("... built from the remaining engines") asserted
+ * `partial` unconditionally, which is why 95%-degraded headlines runs and
+ * fully-dead runs read identically in the audit log.
  */
-export function describeEngineFailures(failures: string[]): {
+export type EngineFailureSeverity = 'partial' | 'total';
+
+/**
+ * Human summary + hints for a failed-engine set. Pure (unit-tested) so the
+ * audit row explains itself: which backends died, how bad it was, and what
+ * each failure likely means.
+ *
+ * `surviving` is the number of candidates that actually made it out of the
+ * gather; `attempted` is the configured engine count (excluding key-gated
+ * skips), so the caller can distinguish "one engine died" from "all died".
+ */
+export function describeEngineFailures(
+  failures: string[],
+  surviving?: number,
+  attempted?: number,
+): {
   reason: string;
   hint: string;
+  severity: EngineFailureSeverity;
 } {
   const names = failures.join(', ');
+  // A run is total when nothing survived: either the gather produced no
+  // candidates, or every engine we tried is in the failure list.
+  const allFailed =
+    attempted !== undefined && attempted > 0 && failures.length >= attempted;
+  const severity: EngineFailureSeverity =
+    surviving === 0 || allFailed ? 'total' : 'partial';
+  const consequence =
+    severity === 'total'
+      ? 'no engines returned items — run produced no new material'
+      : 'digest built from the remaining engines';
   return {
-    reason: `engines_failed: ${names} unreachable — digest built from the remaining engines`,
+    reason: `engines_failed (${severity}): ${names} unreachable — ${consequence}`,
     hint: failures
       .map((f) => `${f}: ${ENGINE_HINTS[f] ?? DEFAULT_ENGINE_HINT}`)
       .join(' '),
+    severity,
   };
 }
 

@@ -194,6 +194,33 @@ describe('describeEngineFailures', () => {
     expect(r.hint).toContain('rss:');
   });
 
+  it('reports partial severity when an engine still produced candidates', () => {
+    // 6 configured, 0 skipped, 5 failed, but 12 candidates survived: degraded,
+    // not dead.
+    const r = describeEngineFailures(['gnews', 's2', 'jsearch', 'rss', 'hn'], 12, 6);
+    expect(r.severity).toBe('partial');
+    expect(r.reason).toContain('(partial)');
+    expect(r.reason).toContain('remaining engines');
+  });
+
+  it('reports total severity when nothing survived', () => {
+    const r = describeEngineFailures(['gnews', 'hn'], 0, 2);
+    expect(r.severity).toBe('total');
+    expect(r.reason).toContain('(total)');
+    expect(r.reason).toContain('no engines returned items');
+  });
+
+  it('treats every attempted engine failing as total even with stale candidates', () => {
+    const r = describeEngineFailures(['gnews', 'hn', 'rss'], 4, 3);
+    expect(r.severity).toBe('total');
+  });
+
+  it('defaults to partial when survival counts are unknown', () => {
+    // Back-compat: callers that pass only names (no counts) get the old
+    // reading rather than a spurious "total".
+    expect(describeEngineFailures(['gnews']).severity).toBe('partial');
+  });
+
   it('every known engine has a hint, unknowns get the fallback', () => {
     for (const e of ['gnews', 'hn', 'rss', 'tavily', 'exa', 'jsearch', 'arxiv', 'hf', 's2']) {
       expect(ENGINE_HINTS[e]).toBeTruthy();
