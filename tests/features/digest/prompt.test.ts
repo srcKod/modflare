@@ -72,6 +72,51 @@ describe('buildDailyPrompt — source link contract', () => {
   });
 });
 
+describe('buildDailyPrompt — papers variant', () => {
+  it('asks for plain-language, longer summaries with the concrete result', () => {
+    const prompt = buildDailyPrompt(cfg({ mode: 'papers' }), candidates);
+
+    expect(prompt).toContain('PAPERS edition');
+    // 3-4 sentences of 420-580 chars instead of the news 1-2 sentence rule.
+    expect(prompt).toContain('3-4 short sentences');
+    expect(prompt).toContain('420-580 characters');
+    expect(prompt).toContain('never exceeding 650');
+    // Result-first, no invented numbers, jargon glossed.
+    expect(prompt).toContain('single most concrete result');
+    expect(prompt).toContain('never invent a number');
+    expect(prompt).toContain('gloss any unavoidable technical term');
+    // Everyday analogy with a guard: exact mapping only, never replaces the
+    // result or adds claims the paper does not make.
+    expect(prompt).toContain('ONE short everyday analogy');
+    expect(prompt).toContain('maps exactly');
+    expect(prompt).toContain('never let the analogy replace the result');
+    // Inconsistent title translation (post 447 kept English titles) is fixed.
+    expect(prompt).toContain('paper title, translated into');
+    expect(prompt).toContain('Latin script');
+    // Total length guidance for five papers — still under the global cap.
+    expect(prompt).toContain('2,400-3,300 characters');
+    expect(prompt).toContain('3500 characters');
+  });
+
+  it('keeps the s{n} source contract intact', () => {
+    const prompt = buildDailyPrompt(cfg({ mode: 'papers' }), candidates);
+    expect(prompt).toContain('<a href="s{n}"><i>{source}</i></a>');
+    expect(prompt).toContain('INLINE');
+    expect(prompt).toContain('NEVER write full URLs anywhere in your response');
+    expect(prompt).toContain('"n":1');
+  });
+
+  it('does not leak the papers instructions into news/both runs', () => {
+    for (const mode of ['news', 'both'] as const) {
+      const prompt = buildDailyPrompt(cfg({ mode }), candidates);
+      expect(prompt).not.toContain('PAPERS edition');
+      expect(prompt).not.toContain('3-4 short sentences');
+      expect(prompt).not.toContain('everyday analogy');
+      expect(prompt).toContain('1-2 sentence');
+    }
+  });
+});
+
 describe('buildDeepPrompt — deep-dive contract', () => {
   it('asks for the richer analytical format while keeping the s{n} source contract', () => {
     const prompt = buildDeepPrompt(cfg({ mode: 'news' }), candidates);

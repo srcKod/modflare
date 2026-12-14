@@ -116,6 +116,35 @@ describe('runDigestFromHour always drafts (never publishes)', () => {
     expect(seen.some((s) => s.includes('INSERT INTO digest_posts'))).toBe(true);
   });
 
+  it('stored row uses the requested hour, not the wall clock', async () => {
+    // Wall clock 13:00 Baghdad; seed asks for hour 9. Before the fix the
+    // endpoint reported T09 but runDigest recomputed the slot from the wall
+    // clock and wrote T13 (so the pre-check and the actual write disagreed).
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-14T10:00:00Z'));
+    try {
+      const seen: string[] = [];
+      const bound: { sql: string; args: unknown[] }[] = [];
+      const env = {
+        DB: stubDb(seen, [], bound),
+        TIMEZONE: 'Asia/Baghdad',
+        NEWS_TARGET_CHAT_ID: '-1001000001',
+        NEWS_AUTO_PUBLISH: 'true',
+        DIGEST_BASE_URL: 'https://gateway.example/compat',
+        DIGEST_API_KEY: 'k',
+        DIGEST_MODEL: 'test-model',
+      } as unknown as Env;
+      const { slotKey } = await runDigestFromHour(env, 9, 'headlines');
+      expect(slotKey).toBe('2026-12-14T09:headlines');
+      const postInsert = bound.find((b) => b.sql.includes('INSERT INTO digest_posts'));
+      expect(postInsert).toBeDefined();
+      // digest_posts bind order: slot_key, type, run_at, ...
+      expect(postInsert!.args[0]).toBe('2026-12-14T09:headlines');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('rotation rebuild keeps runtime overrides (language reaches the prompt)', async () => {
     // Review 1, P1-4: the rotation path rebuilt the config from env only,
     // silently dropping D1 overrides (e.g. panel-changed language).

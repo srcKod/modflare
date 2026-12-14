@@ -64,15 +64,30 @@ function langHint(cfg: DigestConfig): string {
 }
 
 export function buildDailyPrompt(cfg: DigestConfig, candidates: DigestCandidate[]): string {
+  // Papers runs used to share the news prompt, whose "1-2 sentence factual
+  // summary" rule compressed each abstract into a single dense mechanism clause:
+  // the post named the method and dropped the result, so a general reader got
+  // jargon and nothing to remember (audited 81 published papers posts, Dec 2026
+  // — 1,525 chars avg, ~310 per item, one sentence each).
+  const papers = cfg.mode === 'papers';
   const lines = [
-    `You are the editor of a professional technology digest channel on Telegram.`,
+    papers
+      ? `You are the editor of a professional technology digest channel on Telegram, writing the PAPERS edition for readers who are smart but work outside this field.`
+      : `You are the editor of a professional technology digest channel on Telegram.`,
     `You receive JSON candidates from the last 24-48h (fields: n, tag, title, source, url, date, snippet).`,
     `Select the ${cfg.maxItems} most significant, distinct items (prefer trending signals; skip minor news and near-duplicates).`,
     `Write the final post as Telegram HTML:`,
     `- First line: 📰 <b>a headline for today's digest</b>`,
-    `- Then for each selected item, one block: • <b>item title</b> — a 1-2 sentence factual, professional summary (no hype, no invented facts), with the source appended INLINE at the end of the same line in italic: <a href="s{n}"><i>{source}</i></a> where {n} is that item's candidate number and {source} is its source name. Never put the source on a separate line.`,
+    papers
+      ? `- Then for each selected paper, one block: • <b>the paper title, translated into ${langHint(cfg)} (keep model, benchmark and method names in Latin script; a short question is fine when it makes the idea clearer)</b> — then 3-4 short sentences, aiming for 420-580 characters and never exceeding 650: first the problem or idea in plain words, anchored by ONE short everyday analogy (a concrete situation from ordinary life) that maps exactly to the idea — if no exact analogy exists, skip it rather than force a wrong one, and never let the analogy replace the result or introduce a claim the paper does not make; then what the researchers actually built or tested; then the single most concrete result (quote its number, percentage or factor whenever the candidate contains one); and finally why it matters outside the lab. Never describe a method without saying what it achieved; gloss any unavoidable technical term in at most five words in parentheses; never invent a number the candidate does not have — if it has none, say what changes in practice instead. Append the source INLINE at the end of the same line in italic: <a href="s{n}"><i>{source}</i></a> where {n} is that item's candidate number and {source} is its source name. Never put the source on a separate line.`
+      : `- Then for each selected item, one block: • <b>item title</b> — a 1-2 sentence factual, professional summary (no hype, no invented facts), with the source appended INLINE at the end of the same line in italic: <a href="s{n}"><i>{source}</i></a> where {n} is that item's candidate number and {source} is its source name. Never put the source on a separate line.`,
     `- End with a line: — · {n} sources`,
     `Separate the title line, each item block, and the closing line with exactly one blank line.`,
+    ...(papers
+      ? [
+          `Aim for 2,400-3,300 characters for the whole post when you select five papers: longer per item than a news digest, still one screen.`,
+        ]
+      : []),
     `Write ONLY in ${langHint(cfg)}; candidates may be in English, Chinese, or Arabic — always output in ${langHint(cfg)}.`,
     `Use only these Telegram HTML tags: <b> <i> <u> <s> <a href="s{n}"> <code> <blockquote>. Escape & < > in visible text.`,
     `Hard cap: 3500 characters. Never add items that are not in the candidate list.`,
@@ -581,13 +596,18 @@ export async function runDigest(
    *  AFTER the rotation rebuild so the rebuild can't clobber it (a seed
    *  must never publish to the channel; review 1, P0-2). */
   forceDraft = false,
+  /** Dev-seed pins the local-time parts (notably the chosen hour) so the slot
+   *  key written here matches the one runDigestFromHour reports and pre-checks.
+   *  Without it the wall clock wins and a seed for hour X lands on the current
+   *  hour's different slot. Defaults to the live local time for the cron. */
+  lpOverride?: ReturnType<typeof localParts>,
 ): Promise<void> {
   const db = env.DB;
   if (!db || !cfg.targetChatId) {
     await logger.error('news_error', { reason: 'digest requires DB and NEWS_TARGET_CHAT_ID' });
     return;
   }
-  const lp = localParts(env.TIMEZONE);
+  const lp = lpOverride ?? localParts(env.TIMEZONE);
   const slotKey = computeSlotKey(type, lp, slot?.tag);
   const now = new Date().toISOString();
 
@@ -1125,7 +1145,7 @@ export async function runDigestFromHour(
   // slot since the tag override is the whole point of the call.
   const slot = slotForTag(tag);
   const { type } = resolveDigestType(env, cfg, lp, overrides) ?? { type: 'daily' as const };
-  await runDigest(env, cfg, type, logger, slot, overrides, true);
+  await runDigest(env, cfg, type, logger, slot, overrides, true, lp);
   return { slotKey: computeSlotKey(type, lp, tag) };
 }
 
