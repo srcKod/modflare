@@ -38,6 +38,9 @@ td .mono{font-family:ui-monospace,monospace;font-size:.75rem}
 .dg-pages .dg-gap{color:var(--muted);padding:0 2px;font-size:.85rem}
 /* Failed rows: side-by-side Retry/Discard. */
 .dg-actions{display:flex;gap:6px;align-items:center;white-space:nowrap}
+/* Body-less failure (LLM never generated): nothing to edit or re-send. */
+.dg-nobody{color:#9ca3af;font-size:.74rem;font-style:italic}
+.dg-failed{color:#b45309}
 .details-btn.dg-danger{color:#b91c1c;border-color:#fecaca}
 .details-btn.dg-danger:hover{background:#fef2f2;border-color:#fca5a5}
 /* Stale-failed cleanup controls under the drafts table. */
@@ -209,6 +212,9 @@ table{min-width:760px}
 
 /* Digest tab: type badges, stats reuse .stat, editor + preview components. */
 .dg-h{margin:20px 0 8px;font-size:.95rem}
+/* Section header: title left, contextual controls right (e.g. stale cleanup). */
+.dg-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:20px 0 8px}
+.dg-section-head .dg-h{margin:0}
 .badge.dg-type-daily{background:#e0e7ff;color:#4338ca}
 .badge.dg-type-weekly{background:#ecfdf5;color:#047857}
 .badge.dg-type-monthly{background:#fef3c7;color:#b45309}
@@ -217,6 +223,11 @@ table{min-width:760px}
 .dg-table .primary{font-weight:600}
 .dg-table .secondary{font-size:.7rem;color:var(--muted)}
 .dg-table .reason{max-width:280px}
+/*
+ * Drafts table keeps the browser's auto layout: a fixed layout squeezed the
+ * long Arabic/Arabic-mixed titles into unreadable two-line clamps.
+ */
+
 /* Draft editor */
 .dg-editor{
   background:var(--bg);border:1px solid var(--line);border-radius:10px;
@@ -331,4 +342,5 @@ table{min-width:760px}
   .col-event{width:auto}
   .id-cell .primary{font-size:.78rem}
   .id-cell .secondary{font-size:.65rem}
+  .dg-section-head{gap:8px}
 }

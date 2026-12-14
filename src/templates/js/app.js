@@ -275,9 +275,16 @@ async function loadRows(){
     });
   }
   document.getElementById('page-info').textContent=
-    'Page '+page+(d.has_more?' (more)':'');
+    'Page '+page+' of '+Math.max(1,Math.ceil((d.count||0)/perPage));
   document.getElementById('prev').disabled=page<=1;
   document.getElementById('next').disabled=!d.has_more;
+  // Same page-number strip as the Digest table: jumping to a far page should
+  // not require pressing Next repeatedly (the audit log is the longest table).
+  renderPageStrip(
+    document.getElementById('log-pages'), page,
+    Math.ceil((d.count||0)/perPage),
+    (p)=>{page=p;loadRows();},
+  );
 }
 function apply(){page=1;loadRows();loadStats();}
 document.getElementById('apply').addEventListener('click',apply);
@@ -535,27 +542,36 @@ const DG_PER_PAGE=20;
  * Page-number strip: first, last, current ±2, with ellipses for the gaps.
  * Lets an operator jump straight to page 8 instead of pressing Next eight
  * times, while keeping the control short on large result sets.
+ *
+ * Shared by both panel tables (audit log + digest) so the pagination behaves
+ * identically; callers pass the container and a navigate callback.
  */
-function dgRenderPages(totalPages){
-  dgTotalPages=Math.max(1,totalPages||1);
-  const wrap=document.getElementById('dg-pages');
-  if(!wrap)return;
-  const win=new Set([1,dgTotalPages]);
-  for(let p=dgPage-2;p<=dgPage+2;p++){if(p>=1&&p<=dgTotalPages)win.add(p);}
+function renderPageStrip(wrap, current, totalPages, onGoto){
+  const total=Math.max(1,totalPages||1);
+  if(!wrap)return total;
+  const win=new Set([1,total]);
+  for(let p=current-2;p<=current+2;p++){if(p>=1&&p<=total)win.add(p);}
   const pages=[...win].sort((a,b)=>a-b);
   let html='';
   let prev=0;
   for(const p of pages){
     if(prev&&p-prev>1)html+='<span class="dg-gap">…</span>';
-    html+='<button type="button" class="dg-page'+(p===dgPage?' is-current':'')+'" data-dg-goto="'+p+'"'+
-      (p===dgPage?' aria-current="page"':'')+'>'+p+'</button>';
+    html+='<button type="button" class="dg-page'+(p===current?' is-current':'')+'" data-goto="'+p+'"'+
+      (p===current?' aria-current="page"':'')+'>'+p+'</button>';
     prev=p;
   }
   wrap.innerHTML=html;
-  wrap.querySelectorAll('[data-dg-goto]').forEach(b=>b.addEventListener('click',()=>{
-    const p=Number(b.getAttribute('data-dg-goto'));
-    if(p>=1&&p<=dgTotalPages&&p!==dgPage){dgPage=p;loadDigest();}
+  wrap.querySelectorAll('[data-goto]').forEach(b=>b.addEventListener('click',()=>{
+    const p=Number(b.getAttribute('data-goto'));
+    if(p>=1&&p<=total&&p!==current)onGoto(p);
   }));
+  return total;
+}
+function dgRenderPages(totalPages){
+  dgTotalPages=renderPageStrip(
+    document.getElementById('dg-pages'), dgPage, totalPages,
+    (p)=>{dgPage=p;loadDigest();},
+  );
 }
 function dgFilterParams(){
   const p=new URLSearchParams();
@@ -643,14 +659,27 @@ async function loadDigest(){
         '<td class="mono">'+esc(row.slot_key)+'</td>'+
         '<td>'+typeBadge(row.type)+'</td>'+
         '<td>'+domainBadge(row.domain)+'</td>'+
-        '<td><div class="primary">'+(row.status==='failed'&&row.error?esc(row.error):esc(row.title||'—'))+'</div></td>'+
+        // Title stays as the draft title (empty for LLM-failure runs, which
+        // never generated anything). The failure reason is machine detail and
+        // belongs to the audit log (news_error), not this cell.
+        '<td><div class="primary">'+esc(row.title||'—')+'</div>'+
+          (row.status==='failed'
+            ?'<div class="secondary dg-failed">'+(row.body_len>0?'failed to send':'generation failed')+'</div>'
+            :'')+'</td>'+
         '<td><div class="reason">'+renderTgHtml(row.preview||'')+'</div></td>'+
         '<td class="mono">'+esc(fmtT(row.run_at))+'</td>'+
         '<td class="mono">'+esc(row.body_len||0)+' ch</td>'+
         (row.status==='failed'
           ?'<td class="dg-actions">'+
-             '<button type="button" class="details-btn" data-dg-retry="'+row.id+'" title="'+esc(row.error||'Re-send this failed post')+'">Retry</button>'+
-             '<button type="button" class="details-btn dg-danger" data-dg-discard="'+row.id+'" title="Dismiss this failed run — stale news cannot be retried meaningfully">Discard</button>'+
+             // A body-less failure (LLM never responded) has nothing to edit
+             // or re-send: Retry is rejected server-side for an empty body, so
+             // offering it would only produce a guaranteed error. Dismissing it
+             // is the only meaningful action.
+             (row.body_len>0
+               ?'<button type="button" class="details-btn" data-dg-edit="'+row.id+'" title="Edit the failed draft">Edit</button>'+
+                '<button type="button" class="details-btn" data-dg-retry="'+row.id+'" title="'+esc(row.error||'Re-send this failed post')+'">Retry</button>'
+               :'<span class="mono dg-nobody" title="No body was generated (LLM failure) — retry cannot send an empty post">no body</span>')+
+             '<button type="button" class="details-btn dg-danger" data-dg-discard="'+row.id+'" title="Dismiss this failed run">Discard</button>'+
            '</td>'
           :'<td><button type="button" class="details-btn" data-dg-edit="'+row.id+'">Edit</button></td>')+
       '</tr>').join('');
@@ -819,7 +848,8 @@ document.getElementById('dg-save').addEventListener('click',async()=>{
   if(!dgCurrent)return;
   const r=await dgPost('/api/digest/drafts/'+dgCurrent.id+'/save',{body:document.getElementById('dg-body').value});
   const st=document.getElementById('dg-editor-status');
-  st.textContent=r.ok?'Saved ✓':'Save failed ('+r.status+')';
+  const dd=await r.json().catch(()=>({}));
+  st.textContent=r.ok?'Saved ✓':'Save failed ('+(dd.error||r.status)+')';
   if(r.ok)renderEditorMeta();
 });
 document.getElementById('dg-restore').addEventListener('click',()=>{

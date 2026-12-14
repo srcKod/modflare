@@ -9,7 +9,7 @@ import { envBool, envList } from '../../core/config';
 import { makeLogger } from '../../core/logger';
 import type { AuditLogger } from '../../core/logger';
 import { loadSettingOverrides } from '../../core/settings';
-import { chatCompletion } from '../../core/llm';
+import { chatCompletion, classifyLlmFailure } from '../../core/llm';
 import { fetchWithTimeout } from '../../core/fetch';
 import {
   sendMessageDetailed,
@@ -803,9 +803,14 @@ export async function runDigest(
   // One LLM call: select + summarize + translate + format.
   const llm = await digestChat(cfg, prompt);
   if (!llm.ok) {
-    // Store a failed row so the panel can surface it with the real error
-    // detail and offer a Retry action (re-sends the same LLM prompt).
-    const errMsg = llm.detail ?? llm.error;
+    // Classify before storing: `llm_error:503` (upstream overloaded, retry
+    // later) and a misconfigured model both arrive here, so the label must say
+    // which one it is — the panel and the audit trail otherwise read the same.
+    const kind = classifyLlmFailure(llm.error, llm.detail);
+    // Store a failed row so the panel can surface it and offer Retry. The
+    // reason stays a compact, readable label (`llm_error:503 (transient)`);
+    // the raw provider body belongs in the audit trail, not the draft row.
+    const errMsg = `${llm.error} (${kind})`;
     await db
       .prepare(
         `INSERT INTO digest_posts
@@ -818,8 +823,10 @@ export async function runDigest(
       .run();
     await logger.error('news_error', {
       chat_id: Number(cfg.targetChatId),
-      reason: llm.error,
-      extra: { slot: slotKey, type, detail: llm.detail },
+      reason: `${llm.error} (${kind})`,
+      // The full endpoint response (e.g. the 503 "high demand" JSON) is the
+      // evidence an operator needs; it renders in the details panel.
+      extra: { slot: slotKey, type, failure_kind: kind, detail: llm.detail },
     });
     return;
   }
@@ -957,7 +964,16 @@ export async function runDigest(
     await logger.error('news_error', {
       chat_id: Number(cfg.targetChatId),
       reason: `send_failed: ${sent.description ?? ''}`,
-      extra: { slot: slotKey, type, postId },
+      // The machine reason belongs in the audit trail, not in the panel's
+      // Title cell: `extra` renders as the details panel, so a Telegram API
+      // error stays inspectable without polluting the draft's title.
+      extra: {
+        slot: slotKey,
+        type,
+        postId,
+        status: 'failed',
+        error: sent.description ?? 'send_failed',
+      },
     });
     await notifyAdmins(
       env,

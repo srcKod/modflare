@@ -34,6 +34,52 @@ export type LlmResult =
   | { ok: false; error: string; detail?: string };
 
 /**
+ * What kind of failure an LLM call represents, so operators can tell a
+ * transient upstream blip from a broken deployment:
+ *
+ *  - `transient`    — upstream is momentarily unavailable/overloaded
+ *                     (429 rate limit, 500/502/503/504, timeout). Retrying
+ *                     later is the correct response.
+ *  - `config`       — the request or the deployment is wrong and retrying
+ *                     cannot help (401/403 bad key, 404 unknown model,
+ *                     `llm_error` with no status, `llm_empty` on every call).
+ *  - `payload`      — the provider rejected the request shape (400/422) after
+ *                     the json-mode fallback, usually a prompt/model mismatch.
+ *  - `unknown`      — anything not otherwise classifiable.
+ */
+export type LlmFailureKind = 'transient' | 'config' | 'payload' | 'unknown';
+
+/**
+ * Classify an `LlmResult` failure. `error` carries the normalized code
+ * (`llm_error:<status>`, `llm_timeout`, `llm_empty`); `detail` carries the
+ * provider body, which is only consulted to disambiguate a bare
+ * `llm_error` (network-level failure before a status existed).
+ */
+export function classifyLlmFailure(
+  error: string,
+  detail?: string,
+): LlmFailureKind {
+  const status = Number(/^llm_error:(\d{3})$/.exec(error)?.[1] ?? NaN);
+  if (Number.isFinite(status)) {
+    if (status === 429 || status >= 500) return 'transient';
+    if (status === 400 || status === 409 || status === 422) return 'payload';
+    if (status === 401 || status === 403 || status === 404 || status === 405) {
+      return 'config';
+    }
+    return 'unknown';
+  }
+  if (error === 'llm_timeout') return 'transient';
+  if (error === 'llm_empty') return 'config';
+  if (error === 'llm_error') {
+    // No HTTP status: transport/DNS/TLS failure before a response existed.
+    // A provider body mentioning the model means the endpoint answered but
+    // refused the model name — a deployment problem, not a blip.
+    return detail && /model/i.test(detail) ? 'config' : 'transient';
+  }
+  return 'unknown';
+}
+
+/**
  * Run a chat completion. Never throws: failures come back as
  * `{ ok: false, error }` with `llm_error:<status>` / `llm_timeout` /
  * `llm_empty` so callers can map them onto their own failure policy.
