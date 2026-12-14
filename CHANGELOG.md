@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Webz.io news engine**: `WEBZIO_API_KEY` enables a `webzio` engine against
+  `/api/nbd_search` (self-served plans get a 403 on `/filterWebContent`
+  telling them to use it). Relevancy sort plus a 48h `ts` window — the default
+  sort is newest-crawled and returns late-crawled pages that merely mention a
+  query word. Queries quote the two leading preset topics and OR them, since
+  Webz.io does support boolean OR. It is **opt-in** (`NEWS_ENGINE="webzio"`),
+  not part of the default headlines set: each request bills ~$0.06 against the
+  account balance (12× Brave's ~$0.005) and its news index overlaps Brave's.
+- **Brave news engine**: `BRAVE_SEARCH_API_KEY` enables a `brave` engine in the
+  headlines slot, sourcing an independent news index to hedge Google News
+  throttling. It calls `/res/v1/news/search` (past week, top 10), not
+  `/web/search` — live checks showed Web Search ranks evergreen pages like
+  Wikipedia and vendor explainer hubs because its `freshness` filter looks at
+  page-update time. Free tier is a $5/mo grant at $5 per 1,000 requests. The
+  key is optional; without it the engine no-ops and appears in the audit's
+  not-configured list rather than as a failure.
 - **Digest panel page numbers**: the Published table now renders a page-number
   strip (first, last, current ±2, with ellipses) so a page can be selected
   directly instead of clicking *Next* repeatedly. The API now returns
@@ -31,6 +47,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`NEWS_ENGINE` now appends to the headlines slot instead of being ignored**:
+  scheduled runs pin their own engine set per slot, so the resolved
+  `NEWS_ENGINE` value was discarded wholesale and the variable did nothing for
+  every scheduled run. It is now additive and headlines-only (deduped) —
+  `NEWS_ENGINE="webzio"` runs the defaults *plus* Webz.io. `trending` stays
+  `hn`-only on purpose (topic-agnostic match-all), so extras never leak there.
+- **RSS breadth**: `rss` now fetches every configured feed (it was capped at
+  the first four, so expanding a preset past four feeds was a silent no-op),
+  runs the feeds concurrently, and round-robins their items so the 12-candidate
+  cap doesn't stack feed #1's stories and drop the rest. Requests carry an
+  honest bot `User-Agent` — TechCrunch answers Cloudflare's default egress UA
+  with 403 (verified live). Preset feeds expanded per domain: `tech` adds
+  Ars Technica and TechCrunch; `finance` replaces the WSJ markets feed (no new
+  item since Jan 2025) with BBC Business and CNBC Finance; `science` adds
+  ScienceDaily and BBC Science; `health` gains MedicalXpress, ScienceDaily
+  Health and STAT (BBC Health was rejected — nothing inside the 48h window).
 - **Engine-failure severity in the audit log**: `engines_failed` claimed
   "digest built from the remaining engines" for every failure set, so a run
   that lost all backends read exactly like one that lost a single engine —
@@ -56,6 +88,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LlamaParse key name**: the digest config read `LLAMAINDEX_APIKEY` from the
+  environment while every deployment (and `.dev.vars.example`) set
+  `LLAMAINDEX_API_KEY`, so `llamaKey` was always empty and the PDF/document
+  extraction path never ran. The secret is now read as `LLAMAINDEX_API_KEY`
+  (rename it in `.dev.vars` / `wrangler secret` if you used the old spelling).
 - **LLM failures now create a visible failed row in the digest panel**: the
   deep slot (and any digest slot) previously returned silently on an LLM
   HTTP error (e.g. `llm_error:503`) with no `digest_posts` row, so the panel
