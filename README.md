@@ -125,6 +125,34 @@ deliberately not caught up — a day-old digest isn't news.
 (`round-robin` / `random`) cycle one preset per slot; each post records its
 effective domain. `NEWS_MODE` selects `news` / `papers` / `both`.
 
+#### News engines
+
+The `headlines` slot runs `gnews` + `hn` + `rss` + `brave`, plus `tavily` /
+`exa` / `jsearch` when their keys are set (key-gated engines no-op without a
+key and show up in the audit's *not configured* list instead of failing).
+`trending` is `hn`-only by design, `papers` is `arxiv` + `hf` + `s2`, and
+`deep` gathers nothing.
+
+- **`rss`** fetches every configured feed concurrently and round-robins their
+  items, so one prolific outlet cannot fill the candidate pool. Feeds carry an
+  honest bot `User-Agent` — several publishers (TechCrunch) 403 the default
+  Cloudflare egress UA. Presets ship 2–5 feeds per domain; `NEWS_RSS_FEEDS`
+  **replaces** that list rather than extending it, so list every feed you want.
+- **`brave`** (`BRAVE_SEARCH_API_KEY`) queries the Brave **News** index, not
+  Web Search — Web Search ranks evergreen pages (Wikipedia, vendor hubs)
+  because its freshness filter follows page-update time. Free tier is a
+  $5/month grant at $5 per 1,000 requests.
+- **`webzio`** (`WEBZIO_API_KEY`) is **opt-in**: it is not in the default
+  headlines set because it bills ~$0.06/request (12× Brave) and overlaps
+  Brave's results. Enable it with `NEWS_ENGINE="webzio"` — see below. Its
+  self-served plan keys are only accepted on `/api/nbd_search`
+  (`/filterWebContent` returns 403).
+
+`NEWS_ENGINE` is **additive** for the headlines slot: it appends engines to the
+slot's default set (deduped) instead of replacing it, which is the only way an
+opt-in engine like `webzio` can join a scheduled run. Other slots keep their
+own engine sets — extras never leak into `trending`.
+
 #### How rotation maps slots to domains — worked example
 
 The pick is made per scheduled slot. The slot key is `<date>T<hour>:<tag>`
@@ -202,7 +230,8 @@ panel's Settings tab without redeploying.
 | `NEWS_SCHEDULE` | — | `hour:tag` slots, e.g. `"9:headlines,12:trending,14:papers,21:deep"` (hours in `TIMEZONE`) |
 | `NEWS_TARGET_CHAT_ID` | — | Channel/group id; bot must be admin there |
 | `NEWS_TOPICS` | preset | **Required for `custom`:** comma-separated subject phrases |
-| `NEWS_ENGINE` / `NEWS_RSS_FEEDS` / `NEWS_ARXIV_CATEGORIES` / `NEWS_GNEWS_LOCALE` / `NEWS_INCLUDE_DOMAINS` | preset | Engine and source-list overrides; `NEWS_GNEWS_LOCALE` sets Google News locale params, e.g. `hl=ar&gl=EG&ceid=EG:ar` (Arabic-language Google News) |
+| `NEWS_ENGINE` | preset | Extra engines for the `headlines` slot (additive, e.g. `"webzio"`); `gnews` / `hn` / `rss` / `brave` / `tavily` / `exa` / `jsearch` / `webzio` |
+| `NEWS_RSS_FEEDS` / `NEWS_ARXIV_CATEGORIES` / `NEWS_GNEWS_LOCALE` / `NEWS_INCLUDE_DOMAINS` | preset | Source-list overrides — `NEWS_RSS_FEEDS` **replaces** the preset feed list; `NEWS_GNEWS_LOCALE` sets Google News locale params, e.g. `hl=ar&gl=EG&ceid=EG:ar` (Arabic-language Google News) |
 | `NEWS_LANGUAGE` / `NEWS_DIALECT` | `English` / — | Post language, e.g. `Arabic` / `Standard` |
 | `NEWS_AUTO_PUBLISH` | `false` | `true` = post directly; `false` = drafts await review |
 | `NEWS_MAX_ITEMS` / `NEWS_MIN_POINTS` | `5` / `25` | Items per post; HN points floor |
@@ -213,7 +242,7 @@ panel's Settings tab without redeploying.
 | `NEWS_DRAFT_NOTIFY_CHAT_ID` / `NEWS_DRAFT_TTL_DAYS` | admins / `7` | Draft-ready notices; stale-draft expiry |
 | `ENABLE_POST_ANALYTICS` | `false` | Reaction capture into `digest_post_stats` |
 | `DIGEST_MODEL` / `DIGEST_BASE_URL` / `DIGEST_API_KEY` | falls back | Independent LLM profile for the digest (endpoint, key, model, timeouts) |
-| `TAVILY_API_KEY` / `EXA_API_KEY` / `JINA_API_KEY` / `LLAMAINDEX_APIKEY` | — | Optional secrets: search + extraction upgrades |
+| `TAVILY_API_KEY` / `EXA_API_KEY` / `BRAVE_SEARCH_API_KEY` / `WEBZIO_API_KEY` / `JINA_API_KEY` / `LLAMAINDEX_API_KEY` / `S2_API_KEY` | — | Optional secrets: search + extraction upgrades |
 
 ---
 

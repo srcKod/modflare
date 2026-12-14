@@ -48,6 +48,8 @@ export const DOMAIN_PRESETS: Record<string, DomainPreset> = {
       'https://www.qbitai.com/feed',
       'https://www.scmp.com/rss/91/feed',
       'https://technode.com/feed/',
+      'https://feeds.arstechnica.com/arstechnica/index',
+      'https://techcrunch.com/feed/',
     ],
   },
   finance: {
@@ -59,7 +61,12 @@ export const DOMAIN_PRESETS: Record<string, DomainPreset> = {
     arxivCats: ['q-fin.CP', 'q-fin.ST', 'q-fin.TR', 'q-fin.RM'],
     includeDomains: [],
     gnewsLocale: 'hl=en-US&gl=US&ceid=US:en',
-    rssFeeds: ['https://feeds.a.dj.com/rss/RSSMarketsMain.xml'],
+    // The old WSJ markets feed (feeds.a.dj.com) has published nothing since
+    // Jan 2025 — a 200 response with zero recent items, i.e. silently dead.
+    rssFeeds: [
+      'https://feeds.bbci.co.uk/news/business/rss.xml',
+      'https://www.cnbc.com/id/10000664/device/rss/rss.html',
+    ],
   },
   science: {
     topics: ['space exploration', 'physics', 'genomics', 'climate science'],
@@ -68,7 +75,11 @@ export const DOMAIN_PRESETS: Record<string, DomainPreset> = {
     arxivCats: ['physics.space-ph', 'q-bio.GN'],
     includeDomains: [],
     gnewsLocale: 'hl=en-US&gl=US&ceid=US:en',
-    rssFeeds: ['https://phys.org/rss-feed/'],
+    rssFeeds: [
+      'https://phys.org/rss-feed/',
+      'https://www.sciencedaily.com/rss/all.xml',
+      'https://feeds.bbci.co.uk/news/science_and_environment/rss.xml',
+    ],
   },
   health: {
     topics: ['public health', 'epidemiology', 'medical research'],
@@ -78,7 +89,13 @@ export const DOMAIN_PRESETS: Record<string, DomainPreset> = {
     arxivCats: ['q-bio.PE', 'q-bio.QM'],
     includeDomains: [],
     gnewsLocale: 'hl=en-US&gl=US&ceid=US:en',
-    rssFeeds: [],
+    // BBC Health was dropped: its newest item was >48h old, so the engine's
+    // recency filter would have discarded all of it on most days.
+    rssFeeds: [
+      'https://medicalxpress.com/rss-feed/',
+      'https://www.sciencedaily.com/rss/health_medicine.xml',
+      'https://www.statnews.com/feed/',
+    ],
   },
   custom: {
     topics: [], // must come from NEWS_TOPICS
@@ -173,8 +190,11 @@ export function rollupHourFromSchedule(
 }
 
 /** The engine set + mode + token budget for a given slot tag. Paid/credit
- *  engines (tavily/exa/jsearch) gate on their key inside the engine fns, so
- *  listing them is safe even when unset — they simply no-op. */
+ *  engines (tavily/exa/brave/jsearch) gate on their key inside the engine fns, so
+ *  listing them is safe even when unset — they simply no-op. `webzio` is
+ *  deliberately absent: it bills ~$0.06/request (12x Brave) and its results
+ *  overlap Brave's, so it is opt-in via NEWS_ENGINE instead (see
+ *  applySlotOverride). */
 export function slotForTag(tag: SlotTag): SlotConfig {
   switch (tag) {
     case 'papers':
@@ -193,7 +213,7 @@ export function slotForTag(tag: SlotTag): SlotConfig {
       return {
         tag,
         mode: 'news',
-        newsEngines: ['gnews', 'hn', 'rss', 'tavily', 'exa', 'jsearch'],
+        newsEngines: ['gnews', 'hn', 'rss', 'brave', 'tavily', 'exa', 'jsearch'],
         scholarEngines: [],
         maxTokens: 3000,
       };
@@ -310,6 +330,8 @@ export interface DigestConfig {
   };
   tavilyKey?: string;
   exaKey?: string;
+  braveKey?: string;
+  webzioKey?: string;
   jinaKey?: string;
   llamaKey?: string;
   /** Semantic Scholar API key (secret) — lifts the anonymous rate limits. */
@@ -457,8 +479,10 @@ export function resolveDigestConfig(
     },
     tavilyKey: env.TAVILY_API_KEY,
     exaKey: env.EXA_API_KEY,
+    braveKey: env.BRAVE_SEARCH_API_KEY,
+    webzioKey: env.WEBZIO_API_KEY,
     jinaKey: env.JINA_API_KEY,
-    llamaKey: env.LLAMAINDEX_APIKEY,
+    llamaKey: env.LLAMAINDEX_API_KEY,
     s2Key: env.S2_API_KEY,
     gnewsLocale: (env.NEWS_GNEWS_LOCALE || '').trim() || preset.gnewsLocale,
     rssFeeds: envList(env.NEWS_RSS_FEEDS).length

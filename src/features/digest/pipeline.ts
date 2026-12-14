@@ -467,12 +467,27 @@ export async function resolveSlotDomain(
 
 /** Pin a slot's engines + mode + topic override + LLM token budget onto the
  *  resolved config. Applied before rotation (engines must survive the domain
- *  rebuild) and re-applied after it (resolveDigestConfig resets everything). */
-function applySlotOverride(cfg: DigestConfig, slot: SlotConfig): DigestConfig {
+ *  rebuild) and re-applied after it (resolveDigestConfig resets everything).
+ *
+ *  `extraEngines` is NEWS_ENGINE, and it is ADDITIVE for the headlines slot
+ *  only: the slot's engine list used to replace the resolved one wholesale, so
+ *  NEWS_ENGINE was dead config for every scheduled run and an opt-in engine
+ *  (e.g. `webzio`) could never be reached. Trending stays hn-only by design
+ *  (topic-agnostic match-all — see SlotConfig.topics), so it never inherits
+ *  extras; papers/deep declare their own engines. */
+export function applySlotOverride(
+  cfg: DigestConfig,
+  slot: SlotConfig,
+  extraEngines: string[] = [],
+): DigestConfig {
+  const newsEngines =
+    slot.tag === 'headlines' && extraEngines.length
+      ? [...new Set([...slot.newsEngines, ...extraEngines])]
+      : slot.newsEngines;
   return {
     ...cfg,
     mode: slot.mode,
-    newsEngines: slot.newsEngines,
+    newsEngines,
     scholarEngines: slot.scholarEngines,
     ...(slot.topics !== undefined ? { topics: slot.topics } : {}),
     ...(slot.maxTokens !== undefined
@@ -578,8 +593,9 @@ export async function runDigest(
 
   // Intraday slot: pin the engines + mode + token budget to the slot's tag.
   // Applied before rotation so the per-tag engine set survives the domain pick
-  // below.
-  if (slot) cfg = applySlotOverride(cfg, slot);
+  // below. NEWS_ENGINE rides along as extras (additive on headlines).
+  const extraEngines = envList(env.NEWS_ENGINE);
+  if (slot) cfg = applySlotOverride(cfg, slot, extraEngines);
 
   // Rotation: the gate resolves a placeholder cfg; decide this slot's real
   // domain first, then rebuild the config from the effective preset so the
@@ -592,7 +608,7 @@ export async function runDigest(
   if (cfg.rotation && slot?.tag !== 'deep') {
     const picked = await resolveSlotDomain(env, db, slotKey, cfg.targetChatId, cfg.domain);
     cfg = resolveDigestConfig(env, picked, overrides);
-    if (slot) cfg = applySlotOverride(cfg, slot);
+    if (slot) cfg = applySlotOverride(cfg, slot, extraEngines);
   }
   if (forceDraft) cfg = { ...cfg, autoPublish: false };
 

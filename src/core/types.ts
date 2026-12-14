@@ -262,7 +262,11 @@ export interface Env {
    */
   JINA_API_KEY?: string;
   /** LlamaParse key (secret) — documents/PDF extraction specialist (10K credits free). */
-  LLAMAINDEX_APIKEY?: string;
+  LLAMAINDEX_API_KEY?: string;
+  /** Brave Search API key (secret) — enables the `brave` news engine. */
+  BRAVE_SEARCH_API_KEY?: string;
+  /** Webz.io News API key (secret) — enables the `webzio` news engine. */
+  WEBZIO_API_KEY?: string;
   /** Semantic Scholar API key (secret) — lifts anonymous rate limits. Unset = keyless (throttled). */
   S2_API_KEY?: string;
   /** Max candidates enriched with full-text per run. Default 4 (cost guard). */

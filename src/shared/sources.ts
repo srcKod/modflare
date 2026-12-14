@@ -49,6 +49,8 @@ export interface SourceQuery {
   jinaKey?: string;
   llamaKey?: string;
   s2Key?: string;
+  braveKey?: string;
+  webzioKey?: string;
 }
 
 
@@ -436,39 +438,174 @@ async function engineExa(q: SourceQuery, out: DigestCandidate[]): Promise<boolea
   return true;
 }
 
+async function engineBrave(q: SourceQuery, out: DigestCandidate[]): Promise<boolean> {
+  // News Search, not Web Search: /web/search ranks evergreen pages
+  // (Wikipedia, vendor explainer hubs) because `freshness` there filters on
+  // page-update time, not publication — useless for a daily digest (verified
+  // live against the key). /news/search returns dated articles.
+  if (!q.braveKey || !q.topics.length) return true;
+  // News Search has no OR operator and ranks on phrase similarity. Two topics
+  // is the sweet spot, verified live across all four presets: one topic alone
+  // ("artificial intelligence") collapses into stock-picking listicles, while
+  // three pull SEO product roundups ("Best AI Agent Platforms in 2027").
+  const query = q.topics.slice(0, 2).join(' ');
+  // `pw` (past week) not `pd`: live checks gave 2-3 results for `pd` on the
+  // quieter presets (health, tech) vs 10 for `pw`.
+  const url =
+    'https://api.search.brave.com/res/v1/news/search' +
+    `?q=${encodeURIComponent(query)}&freshness=pw&count=10&safesearch=moderate`;
+  const res = await fetchWithTimeout(
+    url,
+    {
+      headers: {
+        Accept: 'application/json',
+        'X-Subscription-Token': q.braveKey,
+      },
+    },
+    15_000,
+  );
+  if (!res.ok) return false;
+  const json = (await res.json().catch(() => null)) as {
+    results?: {
+      title?: string;
+      url?: string;
+      description?: string;
+      page_age?: string;
+      profile?: { name?: string };
+    }[];
+  } | null;
+  for (const r of json?.results ?? []) {
+    if (!r.title || !r.url) continue;
+    out.push({
+      tag: 'headlines',
+      title: r.title.replace(/\s+/g, ' ').trim(),
+      url: r.url,
+      source: r.profile?.name || domainOf(r.url),
+      date: r.page_age,
+      // Brave decorates matches with <strong>; the prompt wants plain text.
+      snippet: (r.description ?? '')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 300),
+    });
+  }
+  return true;
+}
+
+async function engineWebzio(q: SourceQuery, out: DigestCandidate[]): Promise<boolean> {
+  if (!q.webzioKey || !q.topics.length) return true;
+  // Self-served (free/trial) plans are refused on /filterWebContent with 403
+  // and told to use /api/nbd_search — same corpus, the only endpoint their
+  // keys can reach. Relevancy sort + `ts` (48h window) because the default
+  // sort is newest-crawled, which fills the page with late-crawled junk that
+  // merely mentions a query word.
+  const query = q.topics
+    .slice(0, 2)
+    .map((t) => `"${t}"`)
+    .join(' OR ');
+  const since = Date.now() - 48 * 3600 * 1000;
+  const url =
+    'https://api.webz.io/api/nbd_search' +
+    `?token=${encodeURIComponent(q.webzioKey)}&q=${encodeURIComponent(query)}` +
+    `&size=10&sort=relevancy&ts=${since}`;
+  const res = await fetchWithTimeout(
+    url,
+    { headers: { Accept: 'application/json' } },
+    20_000,
+  );
+  if (!res.ok) return false;
+  const json = (await res.json().catch(() => null)) as {
+    posts?: {
+      title?: string;
+      url?: string;
+      published?: string;
+      summary?: string;
+      text?: string;
+    }[];
+  } | null;
+  for (const p of json?.posts ?? []) {
+    if (!p.title || !p.url) continue;
+    out.push({
+      tag: 'headlines',
+      title: p.title.replace(/\s+/g, ' ').trim(),
+      url: p.url,
+      source: domainOf(p.url),
+      date: p.published,
+      snippet: (p.summary || p.text || '')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 300),
+    });
+  }
+  return true;
+}
+
+/** Publishers like TechCrunch answer Cloudflare's default egress UA with 403;
+ *  an honest bot UA clears both allow- and deny-list WAFs (verified live). */
+const RSS_UA =
+  'Mozilla/5.0 (compatible; DigestBot/1.0; +https://github.com/srcKod/modflare)';
+
 async function engineRss(q: SourceQuery, out: DigestCandidate[]): Promise<boolean> {
   const since = Date.now() - 48 * 3600 * 1000;
-  let ok = q.rssFeeds.length === 0; // unconfigured = skip, not failure
-  for (const feed of q.rssFeeds.slice(0, 4)) {
-    try {
-      const res = await fetchWithTimeout(feed, {}, 10_000);
-      if (!res.ok) continue;
-      ok = true;
-      const xml = (await res.text()).slice(0, 2_000_000); // size guard (10 MB feeds)
-      const blocks = [...firstTagBlock(xml, 'item'), ...firstTagBlock(xml, 'entry')];
-      for (const item of blocks.slice(0, 5)) {
-        const rawTitle = tagText(item, 'title');
-        const title = rawTitle.replace(/<[^>]*>/g, '').trim();
-        const link =
-          tagText(item, 'link') ||
-          /<link[^>]*href="([^"]+)"/i.exec(item)?.[1] ||
-          '';
-        if (!title || !link) continue;
-        const dateStr = tagText(item, 'pubDate') || tagText(item, 'updated');
-        const ts = dateStr ? Date.parse(dateStr) : NaN;
-        if (Number.isFinite(ts) && ts < since) continue; // recency filter
-        const desc = tagText(item, 'description') || tagText(item, 'summary');
-        out.push({
-          tag: 'headlines',
-          title: title.replace(/<[^>]*>/g, '').trim(),
-          url: link.trim(),
-          source: domainOf(feed),
-          date: dateStr || undefined,
-          snippet: desc.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 280),
-        });
+  if (!q.rssFeeds.length) return true; // unconfigured = skip, not failure
+  // Every configured feed is fetched (the old slice(0, 4) silently dropped the
+  // rest of an expanded preset), concurrently so one slow feed can't eat
+  // another's time budget.
+  const perFeed = await Promise.all(
+    q.rssFeeds.map(async (feed): Promise<DigestCandidate[] | null> => {
+      try {
+        const res = await fetchWithTimeout(
+          feed,
+          { headers: { 'User-Agent': RSS_UA } },
+          10_000,
+        );
+        if (!res.ok) return null;
+        const xml = (await res.text()).slice(0, 2_000_000); // size guard (10 MB feeds)
+        const blocks = [...firstTagBlock(xml, 'item'), ...firstTagBlock(xml, 'entry')];
+        const items: DigestCandidate[] = [];
+        for (const item of blocks.slice(0, 5)) {
+          const rawTitle = tagText(item, 'title');
+          const title = rawTitle.replace(/<[^>]*>/g, '').trim();
+          const link =
+            tagText(item, 'link') ||
+            /<link[^>]*href="([^"]+)"/i.exec(item)?.[1] ||
+            '';
+          if (!title || !link) continue;
+          const dateStr = tagText(item, 'pubDate') || tagText(item, 'updated');
+          const ts = dateStr ? Date.parse(dateStr) : NaN;
+          if (Number.isFinite(ts) && ts < since) continue; // recency filter
+          const desc = tagText(item, 'description') || tagText(item, 'summary');
+          items.push({
+            tag: 'headlines',
+            title: title.replace(/<[^>]*>/g, '').trim(),
+            url: link.trim(),
+            source: domainOf(feed),
+            date: dateStr || undefined,
+            snippet: desc.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 280),
+          });
+        }
+        return items;
+      } catch {
+        return null; // feed unreachable — degrade per plan §10
       }
-    } catch {
-      // feed unreachable — degrade per plan §10
+    }),
+  );
+  // Round-robin across feeds so rss's leading candidates (what
+  // interleaveByEngine sees first) span the preset instead of all coming
+  // from feed #1 — otherwise feeds 2..N only ever feed the tail that the
+  // 12-candidate cap cuts off.
+  let ok = false;
+  let maxLen = 0;
+  for (const items of perFeed) {
+    if (!items) continue;
+    ok = true;
+    maxLen = Math.max(maxLen, items.length);
+  }
+  for (let i = 0; i < maxLen; i++) {
+    for (const items of perFeed) {
+      if (items && items[i]) out.push(items[i]);
     }
   }
   return ok;
@@ -501,6 +638,10 @@ export const ENGINE_HINTS: Record<string, string> = {
   tavily: 'Key, quota (1,000 credits/mo free), or API change — check the key ' +
     'and usage at tavily.com.',
   exa: 'Key, credits ($20 signup + $10/mo free), or API change — check the key.',
+  brave: 'Key, quota (free tier ≈1,000 requests/mo at $5 per 1,000), or API ' +
+    'change — check the Brave Search dashboard.',
+  webzio: 'Key or account balance (each request bills ~$0.06 against the ' +
+    'plan balance), or API change — check the Webz.io dashboard.',
   jsearch: 'Key or shared 10M-token pool exhausted (~10K tokens per call) — ' +
     'check Jina usage; each call costs pool whether or not it succeeds.',
   arxiv: 'Aggressive per-IP throttling (shared egress); one 15s-backoff ' +
@@ -521,6 +662,8 @@ const DEFAULT_ENGINE_HINT =
 const ENGINE_SKIP_HINTS: Record<string, string> = {
   tavily: 'set TAVILY_API_KEY to enable the tavily engine.',
   exa: 'set EXA_API_KEY to enable the exa engine.',
+  brave: 'set BRAVE_SEARCH_API_KEY to enable the brave engine.',
+  webzio: 'set WEBZIO_API_KEY to enable the webzio engine.',
   jsearch: 'set JINA_API_KEY to enable the jsearch engine.',
   rss: 'set NEWS_RSS_FEEDS (or a preset with feeds) to enable the rss engine.',
   arxiv: 'set NEWS_ARXIV_CATEGORIES (or a preset with categories) to enable arXiv.',
@@ -659,6 +802,8 @@ function engineSkips(q: SourceQuery): string[] {
   for (const engine of q.newsEngines) {
     if (engine === 'tavily' && !q.tavilyKey) skipped.push('tavily');
     else if (engine === 'exa' && !q.exaKey) skipped.push('exa');
+    else if (engine === 'brave' && !q.braveKey) skipped.push('brave');
+    else if (engine === 'webzio' && !q.webzioKey) skipped.push('webzio');
     else if (engine === 'jsearch' && !q.jinaKey) skipped.push('jsearch');
     else if (engine === 'rss' && q.rssFeeds.length === 0) skipped.push('rss');
   }
@@ -693,6 +838,8 @@ export async function gatherSourcesDetailed(q: SourceQuery): Promise<GatherRepor
     else if (engine === 'rss') spawn('rss', engineRss);
     else if (engine === 'tavily') spawn('tavily', engineTavily);
     else if (engine === 'exa') spawn('exa', engineExa);
+    else if (engine === 'brave') spawn('brave', engineBrave);
+    else if (engine === 'webzio') spawn('webzio', engineWebzio);
     else if (engine === 'jsearch') spawn('jsearch', engineJsearch);
   }
   if (q.mode !== 'news') {

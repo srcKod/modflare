@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  applySlotOverride,
   computeSlotKey,
   postDomainFor,
   resolveDigestType,
@@ -39,6 +40,34 @@ describe('computeSlotKey', () => {
     expect(computeSlotKey('daily', { date: '2026-09-13', hour: 9 })).toBe(
       computeSlotKey('daily', { date: '2026-09-13', hour: 9 }, undefined),
     );
+  });
+});
+
+describe('applySlotOverride — NEWS_ENGINE is additive on headlines only', () => {
+  const cfg = (newsEngines: string[]) =>
+    ({ ...resolveDigestConfig({ NEWS_DOMAIN: 'tech' } as never), newsEngines });
+
+  it('leaves the slot set untouched without extras', () => {
+    const out = applySlotOverride(cfg([]), slotForTag('headlines'));
+    expect(out.newsEngines).toEqual(slotForTag('headlines').newsEngines);
+    expect(out.newsEngines).not.toContain('webzio');
+  });
+
+  it('appends NEWS_ENGINE engines to the headlines slot, deduped', () => {
+    // Regression: the slot list replaced cfg.newsEngines wholesale, so
+    // NEWS_ENGINE was dead for scheduled runs and webzio was unreachable.
+    const out = applySlotOverride(cfg(['webzio', 'gnews']), slotForTag('headlines'), [
+      'webzio',
+      'gnews',
+    ]);
+    expect(out.newsEngines).toContain('webzio');
+    expect(out.newsEngines).toContain('rss'); // defaults survive
+    expect(out.newsEngines.filter((e) => e === 'gnews').length).toBe(1);
+  });
+
+  it('never leaks extras into trending (topic-agnostic, hn-only by design)', () => {
+    const out = applySlotOverride(cfg([]), slotForTag('trending'), ['webzio']);
+    expect(out.newsEngines).toEqual(['hn']);
   });
 });
 

@@ -164,7 +164,9 @@ NEWS_EXTRACT_MAX_PER_RUN = "4"      # cost guard: max extractions per run
 # This is the SINGLE source of digest timing — unset means the digest does not
 # run (the gate logs a daily warning). Weekly/monthly rollups fire at the
 # earliest scheduled hour. Each `tag`:
-#   headlines -> gnews(+en & zh locales) + hn + rss + tavily/exa/jsearch (if keys set)
+#   headlines -> gnews(+en & zh locales) + hn + rss + brave + tavily/exa/jsearch
+#                (paid/credit engines no-op without their key); add `webzio`
+#                explicitly with NEWS_ENGINE (opt-in — see below)
 #   papers    -> arxiv + hf + s2
 #   trending  -> hn (topic-agnostic match-all)
 #   deep      -> D1 deep-dive over today's published items (no fetching; richer
@@ -182,19 +184,35 @@ NEWS_EXTRACT_MAX_PER_RUN = "4"      # cost guard: max extractions per run
 #   does NOT fall back to the moderation one: provider payloads are not
 #   portable (Workers AI `chat_template_kwargs` is a 400 on google-ai-studio).
 #   Leave it unset unless the digest provider needs its own body tweaks.
-# NEWS_ENGINE = "gnews"             # news: gnews | hn | rss | tavily | exa | jsearch; scholar: arxiv | hf | s2 (default: preset chain)
+# NEWS_ENGINE = "webzio"            # ADDS engines to the headlines slot (additive,
+#                                   # deduped) — scheduled slots pin their own set, so
+#                                   # this never replaces it. trending stays hn-only.
+#                               news: gnews | hn | rss | brave | webzio | tavily | exa | jsearch
+#                               scholar: arxiv | hf | s2 (default: preset chain)
 # Secrets (set via `wrangler secret put`, never committed):
 #   JINA_API_KEY        — Reader extraction fallback (500 RPM keyed, JSON mode)
 #                         AND the `jsearch` engine (s.jina.ai). WARNING: each
 #                         search request costs a FIXED ~10,000 tokens against
 #                         the shared 10M-token free pool (~1,000 searches total).
-#   LLAMAINDEX_APIKEY   — LlamaParse documents/PDF extraction (10K credits free,
+#   LLAMAINDEX_API_KEY  — LlamaParse documents/PDF extraction (10K credits free,
 #                         Fast tier 1 credit/page). Only used for .pdf URLs.
+#   BRAVE_SEARCH_API_KEY — Brave News index (`brave` engine). Free tier = $5/mo
+#                         grant at $5 per 1,000 requests. Uses /res/v1/news/search,
+#                         not Web Search (which ranks evergreen pages).
+#   WEBZIO_API_KEY      — Webz.io news engine (opt-in: NEWS_ENGINE="webzio").
+#                         ~$0.06/request (12x Brave) and overlaps Brave's index.
+#                         Self-served plans are 403 on /filterWebContent; the
+#                         engine uses /api/nbd_search.
+#   TAVILY_API_KEY      — Tavily news search (1,000 free credits/mo).
+#   EXA_API_KEY         — Exa neural search ($10/mo free credits).
 #   S2_API_KEY          — Semantic Scholar key (free on request,
 #                         semanticscholar.org/product/api#api-key-form). Lifts the
 #                         anonymous 429s; unset = keyless best-effort.
 #   NEWS_RSS_FEEDS — explicit publisher RSS URLs for the `rss` engine; REPLACES
-#   the preset feed list. The custom preset ships NONE, so this is the main
+#   the preset feed list (it does not extend it — list every feed you want).
+#   Presets ship 2-5 validated feeds per domain, and every one of them is
+#   fetched concurrently (items round-robin so one outlet can't fill the pool).
+#   The custom preset ships NONE, so this is the main
 #   free lever for giving custom real sources (title+description feed the
 #   candidate pool; the LLM translates to the digest language). Examples:
 # NEWS_RSS_FEEDS = "https://feeds.bbci.co.uk/arabic/rss.xml, https://www.aljazeera.com/xml/rss/all.xml"

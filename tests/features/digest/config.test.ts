@@ -204,6 +204,9 @@ describe('parseSchedule (NEWS_SCHEDULE)', () => {
     // headlines → broad news engines (paid ones no-op without a key)
     expect(s[9].newsEngines).toContain('gnews');
     expect(s[9].newsEngines).toContain('rss');
+    expect(s[9].newsEngines).toContain('brave');
+    // webzio is opt-in (NEWS_ENGINE) — cost + overlap with brave.
+    expect(s[9].newsEngines).not.toContain('webzio');
     expect(s[9].scholarEngines).toEqual([]);
     // papers → scholar only (arxiv + hf + Semantic Scholar)
     expect(s[14].newsEngines).toEqual([]);
@@ -321,6 +324,29 @@ describe('topic phrases survive comma-splitting', () => {
   it('falls back to preset topics when unset', () => {
     const cfg = resolveDigestConfig({ NEWS_DOMAIN: 'tech' } as never);
     expect(cfg.topics).toContain('AI agents');
+  });
+});
+
+describe('secret wiring', () => {
+  // Regression: llamaKey read env.LLAMAINDEX_APIKEY while every deployment
+  // set LLAMAINDEX_API_KEY, so the LlamaParse extraction path never ran.
+  it('maps each engine/extractor key from its documented secret name', () => {
+    const cfg = resolveDigestConfig({
+      TAVILY_API_KEY: 't',
+      EXA_API_KEY: 'e',
+      BRAVE_SEARCH_API_KEY: 'b',
+      WEBZIO_API_KEY: 'w',
+      JINA_API_KEY: 'j',
+      LLAMAINDEX_API_KEY: 'l',
+      S2_API_KEY: 's',
+    } as never);
+    expect(cfg.tavilyKey).toBe('t');
+    expect(cfg.exaKey).toBe('e');
+    expect(cfg.braveKey).toBe('b');
+    expect(cfg.webzioKey).toBe('w');
+    expect(cfg.jinaKey).toBe('j');
+    expect(cfg.llamaKey).toBe('l');
+    expect(cfg.s2Key).toBe('s');
   });
 });
 

@@ -222,7 +222,7 @@ describe('describeEngineFailures', () => {
   });
 
   it('every known engine has a hint, unknowns get the fallback', () => {
-    for (const e of ['gnews', 'hn', 'rss', 'tavily', 'exa', 'jsearch', 'arxiv', 'hf', 's2']) {
+    for (const e of ['gnews', 'hn', 'rss', 'tavily', 'exa', 'brave', 'webzio', 'jsearch', 'arxiv', 'hf', 's2']) {
       expect(ENGINE_HINTS[e]).toBeTruthy();
     }
     expect(describeEngineFailures(['mystery']).hint).toContain('mystery:');
@@ -438,5 +438,240 @@ describe('engineGnews — one polite retry per locale', () => {
     );
     expect(rep.candidates).toEqual([]);
     expect(rep.failures).toEqual(['gnews']);
+  });
+});
+
+describe('engineBrave — news search', () => {
+  // Web Search ranks evergreen pages (Wikipedia, vendor hubs) because its
+  // `freshness` filter looks at page-update time; News Search returns dated
+  // articles. The endpoint choice is the whole point of this engine.
+  const BRAVE_BODY = {
+    results: [
+      {
+        title: 'Regulators draft rules for autonomous agents',
+        url: 'https://www.cnbc.com/2026/12/13/agents-rules.html',
+        description: 'A <strong>draft</strong> framework   covers safety reviews.',
+        page_age: '2026-12-13T21:00:00',
+        profile: { name: 'CNBC' },
+      },
+      { title: '', url: 'https://no-title.example/' }, // skipped: no title
+    ],
+  };
+
+  it('calls the news endpoint with the token and maps publisher, date and plain snippet', async () => {
+    const calls: string[] = [];
+    let token = '';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        calls.push(String(url));
+        token = new Headers(init?.headers).get('x-subscription-token') ?? '';
+        return new Response(JSON.stringify(BRAVE_BODY), { status: 200 });
+      }),
+    );
+    const cands = await gatherSources(
+      baseQuery({
+        mode: 'news',
+        newsEngines: ['brave'],
+        scholarEngines: [],
+        topics: ['artificial intelligence', 'AI agents', 'developer tools', 'robotics'],
+        braveKey: 'brave_test',
+      }),
+    );
+    expect(calls.length).toBe(1);
+    expect(calls[0]).toContain('https://api.search.brave.com/res/v1/news/search');
+    expect(calls[0]).toContain('freshness=pw');
+    // Only the leading topics are queried — a 9-term soup ranks poorly and
+    // News Search has no OR operator.
+    expect(new URL(calls[0]).searchParams.get('q')).toBe(
+      'artificial intelligence AI agents',
+    );
+    expect(token).toBe('brave_test');
+    expect(cands.length).toBe(1);
+    expect(cands[0].tag).toBe('headlines');
+    expect(cands[0].source).toBe('CNBC'); // profile.name beats the hostname
+    expect(cands[0].date).toBe('2026-12-13T21:00:00');
+    expect(cands[0].snippet).toBe('A draft framework covers safety reviews.');
+  });
+
+  it('no-ops without a key and is reported as skipped, not failed', async () => {
+    const calls = mockFetchOnce({ status: 200, body: BRAVE_BODY });
+    const rep = await gatherSourcesDetailed(
+      baseQuery({
+        mode: 'news',
+        newsEngines: ['brave'],
+        scholarEngines: [],
+        topics: ['AI agents'],
+      }),
+    );
+    expect(calls.length).toBe(0);
+    expect(rep.failures).toEqual([]);
+    expect(rep.skipped).toEqual(['brave']);
+  });
+
+  it('reports the engine as failed on a rejected request', async () => {
+    mockFetchOnce({ status: 401, body: {} });
+    const rep = await gatherSourcesDetailed(
+      baseQuery({
+        mode: 'news',
+        newsEngines: ['brave'],
+        scholarEngines: [],
+        topics: ['AI agents'],
+        braveKey: 'expired',
+      }),
+    );
+    expect(rep.failures).toEqual(['brave']);
+  });
+});
+
+describe('engineWebzio — nbd_search', () => {
+  const WEBZIO_BODY = {
+    posts: [
+      {
+        title: 'Central banks hold rates steady',
+        url: 'https://www.reuters.com/markets/central-banks-2026',
+        published: '2026-12-14T09:00:00+00:00',
+        summary: 'Policymakers <b>held</b> rates   steady for a third meeting.',
+        text: 'full body that should not win over the summary',
+      },
+      { title: '', url: 'https://untitled.example/' }, // skipped: no title
+    ],
+  };
+
+  it('queries nbd_search with relevancy sort, 48h window, and quoted OR topics', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        calls.push(String(url));
+        return new Response(JSON.stringify(WEBZIO_BODY), { status: 200 });
+      }),
+    );
+    const cands = await gatherSources(
+      baseQuery({
+        mode: 'news',
+        newsEngines: ['webzio'],
+        scholarEngines: [],
+        topics: ['central banks', 'stock markets', 'fintech', 'crypto regulation'],
+        webzioKey: 'webzio_test',
+      }),
+    );
+    expect(calls.length).toBe(1);
+    const u = new URL(calls[0]);
+    expect(u.origin + u.pathname).toBe('https://api.webz.io/api/nbd_search');
+    expect(u.searchParams.get('token')).toBe('webzio_test');
+    expect(u.searchParams.get('sort')).toBe('relevancy');
+    expect(Number(u.searchParams.get('ts'))).toBeGreaterThan(
+      Date.now() - 49 * 3600 * 1000,
+    );
+    expect(u.searchParams.get('q')).toBe('"central banks" OR "stock markets"');
+    expect(cands.length).toBe(1);
+    expect(cands[0].tag).toBe('headlines');
+    expect(cands[0].source).toBe('reuters.com');
+    expect(cands[0].date).toBe('2026-12-14T09:00:00+00:00');
+    // Summary beats full text, tags stripped, whitespace collapsed.
+    expect(cands[0].snippet).toBe('Policymakers held rates steady for a third meeting.');
+  });
+
+  it('no-ops without a key and is reported as skipped, not failed', async () => {
+    const calls = mockFetchOnce({ status: 200, body: WEBZIO_BODY });
+    const rep = await gatherSourcesDetailed(
+      baseQuery({
+        mode: 'news',
+        newsEngines: ['webzio'],
+        scholarEngines: [],
+        topics: ['central banks'],
+      }),
+    );
+    expect(calls.length).toBe(0);
+    expect(rep.failures).toEqual([]);
+    expect(rep.skipped).toEqual(['webzio']);
+  });
+
+  it('reports the engine as failed on a 403 (self-served plan / bad key)', async () => {
+    mockFetchOnce({ status: 403, body: { detail: 'no permission' } });
+    const rep = await gatherSourcesDetailed(
+      baseQuery({
+        mode: 'news',
+        newsEngines: ['webzio'],
+        scholarEngines: [],
+        topics: ['central banks'],
+        webzioKey: 'webzio_test',
+      }),
+    );
+    expect(rep.failures).toEqual(['webzio']);
+  });
+});
+
+describe('engineRss — feed breadth', () => {
+  const feedXml = (tag: string, items = 1) =>
+    `<?xml version="1.0"?><rss version="2.0"><channel>${Array.from(
+      { length: items },
+      (_, i) =>
+        `<item><title>${tag} story ${i}</title>` +
+        `<link>https://${tag}.example/story-${i}</link>` +
+        `<pubDate>${new Date().toUTCString()}</pubDate></item>`,
+    ).join('')}</channel></rss>`;
+
+  const stubFeeds = () => {
+    const calls: { url: string; headers: Headers }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        calls.push({ url: String(url), headers: new Headers(init?.headers) });
+        const host = new URL(String(url)).hostname.split('.')[0];
+        return new Response(feedXml(host), { status: 200 });
+      }),
+    );
+    return calls;
+  };
+
+  it('fetches every configured feed instead of the first four', async () => {
+    // Regression: the loop was `rssFeeds.slice(0, 4)`, so expanding a preset
+    // past four feeds was a silent no-op.
+    const calls = stubFeeds();
+    const feeds = [1, 2, 3, 4, 5, 6].map((i) => `https://f${i}.example/feed.xml`);
+    const rep = await gatherSourcesDetailed(
+      baseQuery({ mode: 'news', newsEngines: ['rss'], scholarEngines: [], rssFeeds: feeds }),
+    );
+    expect(calls.length).toBe(6);
+    expect(rep.failures).toEqual([]);
+    expect(rep.candidates.length).toBe(6); // one per feed, all under the cap
+  });
+
+  it('round-robins across feeds so feed #1 cannot fill the cap alone', async () => {
+    const calls = stubFeeds();
+    const rep = await gatherSourcesDetailed(
+      baseQuery({
+        mode: 'news',
+        newsEngines: ['rss'],
+        scholarEngines: [],
+        rssFeeds: [
+          'https://alpha.example/1',
+          'https://bravo.example/2',
+          'https://charlie.example/3',
+        ],
+      }),
+    );
+    expect(calls.length).toBe(3);
+    // Leading candidates alternate publishers instead of being all-alpha.
+    expect(rep.candidates.slice(0, 3).map((c) => c.source)).toEqual([
+      'alpha.example',
+      'bravo.example',
+      'charlie.example',
+    ]);
+  });
+
+  it('sends a bot User-Agent — publisher WAFs 403 the default egress UA', async () => {
+    const calls = stubFeeds();
+    await gatherSourcesDetailed(
+      baseQuery({
+        mode: 'news',
+        newsEngines: ['rss'],
+        scholarEngines: [],
+        rssFeeds: ['https://techcrunch.com/feed/'],
+      }),
+    );
+    expect(calls[0].headers.get('user-agent')).toContain('DigestBot');
   });
 });
