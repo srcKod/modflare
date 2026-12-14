@@ -693,9 +693,19 @@ export async function runDigest(
     } else if (!prompt) {
       const gathered = await gatherSourcesDetailed(cfg);
       // Partial backend failure used to degrade silently — name the dead
-      // engines in the audit trail with per-engine hints (plan §10).
+      // engines in the audit trail with per-engine hints (plan §10). Severity
+      // separates "one engine died" from "nothing survived", which the flat
+      // reason string could not express.
       if (gathered.failures.length) {
-        const report = describeEngineFailures(gathered.failures);
+        const attempted =
+          cfg.newsEngines.length +
+          (cfg.mode !== 'news' ? cfg.scholarEngines.length : 0) -
+          gathered.skipped.length;
+        const report = describeEngineFailures(
+          gathered.failures,
+          gathered.candidates.length,
+          attempted,
+        );
         await logger.warn('news_warning', {
           chat_id: Number(cfg.targetChatId),
           decision: 'warn',
@@ -704,6 +714,7 @@ export async function runDigest(
             slot: slotKey,
             type,
             engines: gathered.failures,
+            severity: report.severity,
             hint: report.hint,
           },
         });

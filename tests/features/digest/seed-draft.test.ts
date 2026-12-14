@@ -242,12 +242,17 @@ describe('dead engines produce an actionable warning', () => {
       expect(warn).toBeDefined();
       const reason = String(warn!.args[12]);
       expect(reason).toContain('gnews');
-      expect(reason).toContain('remaining engines');
+      // Every backend throws here, so nothing survived: the reason must say
+      // the run was totally degraded, not that a digest was built anyway.
+      expect(reason).toContain('(total)');
+      expect(reason).toContain('no engines returned items');
       const extra = JSON.parse(String(warn!.args[15])) as {
         engines: string[];
         hint: string;
+        severity: string;
       };
       expect(extra.engines).toEqual(expect.arrayContaining(['gnews', 'hn', 'rss']));
+      expect(extra.severity).toBe('total');
       expect(extra.hint).toContain('gnews:');
       // Nothing published, no LLM call, no Telegram send.
       expect(seen.some((s) => s.includes('INSERT INTO digest_posts'))).toBe(false);

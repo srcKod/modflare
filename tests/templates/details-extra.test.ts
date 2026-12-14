@@ -32,10 +32,13 @@ describe('audit Details panel renders extra context', () => {
 
   it('engines_failed reason names the dead engines (not a bare code)', () => {
     const sources = read('src/shared/sources.ts');
-    expect(sources).toMatch(/engines_failed: \$\{names\}/);
+    // Reason carries the dead engine names plus the severity, so a partially
+    // degraded run is distinguishable from a fully dead one.
+    expect(sources).toMatch(/engines_failed \(\$\{severity\}\): \$\{names\}/);
     const pipe = read('src/features/digest/pipeline.ts');
     expect(pipe).toMatch(/reason: report\.reason/);
     expect(pipe).toMatch(/engines:\s*gathered\.failures/);
+    expect(pipe).toMatch(/severity:\s*report\.severity/);
     expect(pipe).toMatch(/hint:\s*report\.hint/);
   });
 });

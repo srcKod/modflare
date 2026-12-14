@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Engine-failure severity in the audit log**: `engines_failed` claimed
+  "digest built from the remaining engines" for every failure set, so a run
+  that lost all backends read exactly like one that lost a single engine —
+  which is why 95%-degraded headlines runs and fully-dead runs looked
+  identical. The reason now carries `(partial)` or `(total)` (`total` when no
+  candidates survived or every attempted engine failed), and the audit `extra`
+  records `severity` next to the dead engine names and hints.
 - **Safe (unflagged) moderation verdicts are no longer written to the audit
   log by default**: an unflagged message still stands in the group's own
   Telegram history, so an audit copy would duplicate a standing record and
