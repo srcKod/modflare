@@ -75,6 +75,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retry. Those rows were removed from the drafts table (they remain in the
   audit log at `level: error`) and are summarised in a single line above it.
   Failed *sends*, which do have a body, keep Edit/Retry.
+- **Empty model replies now carry the provider's `finish_reason`**: a 200 with
+  no content normalized to a bare `llm_empty`, which is ambiguous —
+  `finish=length` means the output was cut off by the token cap (raise
+  `LLM_MAX_TOKENS`), while `finish=stop` means the provider ended normally yet
+  sent nothing (an upstream fault). The reason is now returned as `detail`
+  (`finish=<reason>`, or `finish=n/a`) and logged, matching how HTTP failures
+  already carry the captured body. `classifyLlmFailure` uses it, so a
+  truncated reply is `config` while a silent provider is `transient`.
 - **Admin panel and worker root no longer answer "Method Not Allowed"**:
   `GET /admin` used to fall through to the webhook branch when
   `ADMIN_PANEL_TOKEN` was unset, surfacing a misleading `405` for a browser

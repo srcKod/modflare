@@ -82,10 +82,32 @@ describe('chatCompletion', () => {
     expect(res).toMatchObject({ ok: false, error: 'llm_error:500', detail: '{"error":"boom"}' });
   });
 
-  it('normalizes empty content to llm_empty', async () => {
+  it('normalizes empty content to llm_empty, carrying the finish_reason', async () => {
+    // finish=length means the output was truncated by the token cap; the
+    // reason is the only way to tell that apart from a provider returning
+    // nothing on a normal stop.
+    mockSequential([
+      {
+        status: 200,
+        body: { choices: [{ message: { content: '' }, finish_reason: 'length' }] },
+      },
+    ]);
+    const res = await chatCompletion(profile(), [{ role: 'user', content: 'hi' }]);
+    expect(res).toEqual({ ok: false, error: 'llm_empty', detail: 'finish=length' });
+  });
+
+  it('normalizes empty content with finish=stop distinctly', async () => {
+    mockSequential([
+      { status: 200, body: { choices: [{ message: { content: '' }, finish_reason: 'stop' }] } },
+    ]);
+    const res = await chatCompletion(profile(), [{ role: 'user', content: 'hi' }]);
+    expect(res).toEqual({ ok: false, error: 'llm_empty', detail: 'finish=stop' });
+  });
+
+  it('marks a missing finish_reason as n/a rather than dropping the detail', async () => {
     mockSequential([{ status: 200, body: { choices: [{ message: { content: '' } }] } }]);
     const res = await chatCompletion(profile(), [{ role: 'user', content: 'hi' }]);
-    expect(res).toEqual({ ok: false, error: 'llm_empty' });
+    expect(res).toEqual({ ok: false, error: 'llm_empty', detail: 'finish=n/a' });
   });
 
   it('maps an aborted request to llm_timeout', async () => {
