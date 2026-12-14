@@ -17,12 +17,21 @@ describe('classifyLlmFailure', () => {
     expect(classifyLlmFailure('llm_timeout')).toBe('transient');
   });
 
-  it('treats auth, missing-model and empty-output failures as config', () => {
+  it('treats auth and missing-model failures as config', () => {
     expect(classifyLlmFailure('llm_error:401')).toBe('config');
     expect(classifyLlmFailure('llm_error:403')).toBe('config');
     expect(classifyLlmFailure('llm_error:404')).toBe('config');
     expect(classifyLlmFailure('llm_error:405')).toBe('config');
-    expect(classifyLlmFailure('llm_empty')).toBe('config');
+  });
+
+  it('splits llm_empty by finish_reason', () => {
+    // Truncated by the token cap: a deployment setting, not an upstream fault.
+    expect(classifyLlmFailure('llm_empty', 'finish=length')).toBe('config');
+    // Provider ended normally with no content: upstream misbehaviour.
+    expect(classifyLlmFailure('llm_empty', 'finish=stop')).toBe('transient');
+    expect(classifyLlmFailure('llm_empty', 'finish=n/a')).toBe('transient');
+    // No detail at all falls back to the conservative upstream reading.
+    expect(classifyLlmFailure('llm_empty')).toBe('transient');
   });
 
   it('treats request-shape rejections as payload', () => {

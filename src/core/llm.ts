@@ -52,8 +52,9 @@ export type LlmFailureKind = 'transient' | 'config' | 'payload' | 'unknown';
 /**
  * Classify an `LlmResult` failure. `error` carries the normalized code
  * (`llm_error:<status>`, `llm_timeout`, `llm_empty`); `detail` carries the
- * provider body, which is only consulted to disambiguate a bare
- * `llm_error` (network-level failure before a status existed).
+ * provider body, which is consulted to disambiguate failures that share an
+ * error code but not a cause — a bare `llm_error` (network-level failure
+ * before a status existed) and `llm_empty` (`finish=length` vs `finish=stop`).
  */
 export function classifyLlmFailure(
   error: string,
@@ -69,7 +70,12 @@ export function classifyLlmFailure(
     return 'unknown';
   }
   if (error === 'llm_timeout') return 'transient';
-  if (error === 'llm_empty') return 'config';
+  if (error === 'llm_empty') {
+    // `finish=length` means the token cap truncated the output — a deployment
+    // setting (raise LLM_MAX_TOKENS), not an upstream fault. Any other reason
+    // (usually `stop`) is the provider ending normally with nothing to show.
+    return detail && /finish=length/i.test(detail) ? 'config' : 'transient';
+  }
   if (error === 'llm_error') {
     // No HTTP status: transport/DNS/TLS failure before a response existed.
     // A provider body mentioning the model means the endpoint answered but
@@ -140,12 +146,19 @@ export async function chatCompletion(
     const json = (await res.json().catch(() => null)) as {
       choices?: { message?: { content?: string | null }; finish_reason?: string }[];
     } | null;
-    const raw = json?.choices?.[0]?.message?.content ?? '';
+    const choice = json?.choices?.[0];
+    const raw = choice?.message?.content ?? '';
     if (!raw) {
-      console.error('LLM returned 200 with empty content');
-      return { ok: false, error: 'llm_empty' };
+      // A 200 with no content is ambiguous on its own: `finish=length` means
+      // the output was cut off by the token cap (raise LLM_MAX_TOKENS), while
+      // `finish=stop` means the provider ended normally yet sent nothing (an
+      // upstream fault). Carry the reason as `detail`, the same way HTTP
+      // failures carry the captured body.
+      const finish = choice?.finish_reason ?? 'n/a';
+      console.error(`LLM returned 200 with empty content (finish_reason=${finish})`);
+      return { ok: false, error: 'llm_empty', detail: `finish=${finish}` };
     }
-    return { ok: true, raw, finishReason: json?.choices?.[0]?.finish_reason };
+    return { ok: true, raw, finishReason: choice?.finish_reason };
   } catch (err) {
     const name = err instanceof Error ? err.name : '';
     return {
