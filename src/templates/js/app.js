@@ -132,6 +132,37 @@ function idCell(handle, name, id){
  * Single-column flowing layout: metadata bar, identity, message bubble,
  * reason, LLM attribution, fun_response callout, raw JSON toggle.
  */
+/**
+ * Collapsible block for raw machine output (provider error bodies, truncated
+ * model replies). Reuses the `{} raw` details widget so long JSON is always
+ * one click away instead of dumped inline as text.
+ */
+function rawBlock(text,label){
+  return '<details class="d-raw"><summary>'+esc(label||'raw')+'</summary><pre>'+
+    esc(prettyMaybeJson(text))+'</pre></details>';
+}
+/**
+ * Pretty-print a string that is JSON; return it unchanged otherwise. Model
+ * replies truncated by the token cap are usually *invalid* JSON (cut
+ * mid-string), so this degrades to the raw text instead of throwing.
+ */
+function prettyMaybeJson(text){
+  const s=String(text==null?'':text).trim();
+  if(!/^[[{]/.test(s)) return s;
+  try{ return JSON.stringify(JSON.parse(s),null,2); }catch{ return s; }
+}
+/**
+ * Is `extra.raw` just a truncated copy of the model reply we already render?
+ * The pipeline caps `extra.raw` at 1200 chars and appends "…" when it cuts.
+ * Comparing with that ellipsis stripped tells us the block would be redundant.
+ */
+function duplicatesLlmResponse(raw,llmResponse){
+  if(typeof raw!=='string'||typeof llmResponse!=='string')return false;
+  const trimmed=String(llmResponse).trim();
+  if(!trimmed)return false;
+  const candidate=raw.replace(/…$/,'').trim();
+  return candidate.length>0 && trimmed.startsWith(candidate);
+}
 function detailsBody(row){
   const v=x=>x==null||x===''?'—':x;
   const fmtTs=fmtT(row.ts);
@@ -176,11 +207,26 @@ function detailsBody(row){
   // 5b — structured detail (slot, engines, hints, post ids…): the audit
   // trail stores machine context in `extra`, and without rendering it a
   // warning like engines_failed shows a bare code with no actionable detail.
+  // Long machine strings (provider error bodies, raw model output) collapse
+  // behind a summary so the panel stays scannable but the evidence is one
+  // click away.
   if(row.extra){
     let det=null;
     try{ det=typeof row.extra==='string'?JSON.parse(row.extra):row.extra; }catch{}
-    if(det&&typeof det==='object'&&!Array.isArray(det)) parts.push(kvTable(det));
-    else if(det!=null&&det!=='') parts.push('<div class="d-why">'+esc(String(det))+'</div>');
+    if(det&&typeof det==='object'&&!Array.isArray(det)){
+      const small={},big=[];
+      for(const[k,val]of Object.entries(det)){
+        // `extra.raw` is a capped copy of the model reply that is already
+        // rendered from `llm_response` below; showing both produced two
+        // near-identical raw blocks differing only by the truncation ellipsis.
+        if(k==='raw'&&duplicatesLlmResponse(val,row.llm_response))continue;
+        if(typeof val==='string'&&val.length>120) big.push([k,val]);
+        else small[k]=val;
+      }
+      if(Object.keys(small).length) parts.push(kvTable(small));
+      for(const[k,val]of big) parts.push(rawBlock(val,k==='detail'?'show error':'show '+k));
+    }
+    else if(det!=null&&det!=='') parts.push(rawBlock(String(det)));
   }
   // 6 — LLM verdict + fun_response
   if(row.llm_response){
@@ -203,9 +249,13 @@ function detailsBody(row){
       if(parsed.fun_response){
         parts.push('<div class="d-fun">'+esc(parsed.fun_response)+'</div>');
       }
-      parts.push('<details class="d-raw"><summary>raw</summary><pre>'+esc(JSON.stringify(parsed,null,2))+'</pre></details>');
+      parts.push(rawBlock(JSON.stringify(parsed,null,2),'raw'));
     } else {
-      parts.push('<div class="d-why">'+esc(v(row.llm_response))+'</div>');
+      // Truncated replies (`unparseable_digest (finish=length)`) are usually
+      // invalid JSON — show the text in the same collapsible raw widget
+      // instead of dumping it inline, so long output stays readable.
+      parts.push('<div class="d-why">— model reply could not be parsed as JSON</div>');
+      parts.push(rawBlock(row.llm_response,'show raw output'));
     }
   } else {
     parts.push('<div class="d-why" style="font-style:italic">— no LLM call for this event</div>');
@@ -642,10 +692,26 @@ async function loadDigest(){
     else if(d.auto_publish){warnNotice('Auto-publish is ON — runs publish directly. Drafts below are from earlier manual/failed runs or can be created by turning auto-publish off.');}
     else{notice.hidden=false;notice.textContent='Auto-publish is OFF — new runs are stored as drafts and must be approved here.';}
     const drafts=(d.rows||[]).filter(x=>x.status==='draft');
-    // Failed runs surface alongside drafts with a Retry action (re-send the
-    // stored body, no LLM) — otherwise a failed send is invisible and final.
-    const failed=(d.rows||[]).filter(x=>x.status==='failed');
+    // Failed runs split by whether they have anything to act on:
+    //  - with a body: a real draft whose send failed → Retry/Edit belong here.
+    //  - body-less: the LLM never generated anything (no title, no body). They
+    //    cannot be retried or edited, so they only padded the review queue;
+    //    they stay visible as a count line and in the audit log (news_error).
+    const allFailed=(d.rows||[]).filter(x=>x.status==='failed');
+    const failed=allFailed.filter(x=>(x.body_len||0)>0);
+    const failedNoBody=allFailed.length-failed.length;
     const actionable=[...drafts,...failed];
+    // Generation failures cannot be acted on here (no title/body to retry or
+    // edit), so surface them as a count rather than table rows. The reason
+    // lives in the audit log at level error.
+    const genNote=document.getElementById('dg-gen-failed');
+    if(genNote){
+      genNote.hidden=failedNoBody===0;
+      genNote.textContent=failedNoBody
+        ?(failedNoBody+' run'+(failedNoBody===1?'':'s')+
+          ' failed before generating anything (no draft to review) — see the Audit log for the model error.')
+        :'';
+    }
     const f=dgFilterParams();
     const fDomain=f.get('domain'),fType=f.get('type');
     const shownDrafts=actionable.filter(x=>
@@ -659,26 +725,25 @@ async function loadDigest(){
         '<td class="mono">'+esc(row.slot_key)+'</td>'+
         '<td>'+typeBadge(row.type)+'</td>'+
         '<td>'+domainBadge(row.domain)+'</td>'+
-        // Title stays as the draft title (empty for LLM-failure runs, which
-        // never generated anything). The failure reason is machine detail and
-        // belongs to the audit log (news_error), not this cell.
+        // Only body-bearing failures reach this table, so a failed row always
+        // has a real title; the note distinguishes "send failed" from a normal
+        // draft. Generation failures (no title/body) are counted separately.
         '<td><div class="primary">'+esc(row.title||'—')+'</div>'+
-          (row.status==='failed'
-            ?'<div class="secondary dg-failed">'+(row.body_len>0?'failed to send':'generation failed')+'</div>'
-            :'')+'</td>'+
+          (row.status==='failed'?'<div class="secondary dg-failed">failed to send</div>':'')+'</td>'+
         '<td><div class="reason">'+renderTgHtml(row.preview||'')+'</div></td>'+
         '<td class="mono">'+esc(fmtT(row.run_at))+'</td>'+
         '<td class="mono">'+esc(row.body_len||0)+' ch</td>'+
         (row.status==='failed'
           ?'<td class="dg-actions">'+
-             // A body-less failure (LLM never responded) has nothing to edit
-             // or re-send: Retry is rejected server-side for an empty body, so
-             // offering it would only produce a guaranteed error. Dismissing it
-             // is the only meaningful action.
+             // Body-less failures (LLM never generated) keep only Discard: the
+             // title cell already says "generation failed", and Retry is
+             // rejected server-side for an empty body, so offering it (or an
+             // editor with nothing to edit) would only produce a guaranteed
+             // error.
              (row.body_len>0
                ?'<button type="button" class="details-btn" data-dg-edit="'+row.id+'" title="Edit the failed draft">Edit</button>'+
                 '<button type="button" class="details-btn" data-dg-retry="'+row.id+'" title="'+esc(row.error||'Re-send this failed post')+'">Retry</button>'
-               :'<span class="mono dg-nobody" title="No body was generated (LLM failure) — retry cannot send an empty post">no body</span>')+
+               :'')+
              '<button type="button" class="details-btn dg-danger" data-dg-discard="'+row.id+'" title="Dismiss this failed run">Discard</button>'+
            '</td>'
           :'<td><button type="button" class="details-btn" data-dg-edit="'+row.id+'">Edit</button></td>')+

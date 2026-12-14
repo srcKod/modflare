@@ -19,7 +19,11 @@ describe('audit Details panel renders extra context', () => {
 
   it('parses row.extra and renders it as key/value rows', () => {
     expect(src).toMatch(/JSON\.parse\(row\.extra\)/);
-    expect(src).toMatch(/kvTable\(det\)/);
+    // Short fields stay as key/value rows; long machine strings (provider
+    // error bodies, raw model output) collapse into a raw block so the panel
+    // stays scannable without hiding the evidence.
+    expect(src).toMatch(/kvTable\(small\)/);
+    expect(src).toMatch(/rawBlock\(val,/);
   });
 
   it('falls back to text (never breaks) on malformed extra', () => {

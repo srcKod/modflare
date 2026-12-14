@@ -114,10 +114,13 @@ async function handleLogs(request: Request, env: Env): Promise<Response> {
     .first<{ c: number }>();
 
   const rows = await env.DB.prepare(
+    // `extra` carries the machine detail (provider error body, slot, failure
+    // kind, raw model output). Omitting it made every Details panel render
+    // without its evidence — the row simply had nothing to show.
     `SELECT id, ts, level, event, provider, model,
             chat_id, chat_username, chat_title,
             user_id, username, full_name, decision, reason,
-            message_text, llm_response
+            message_text, llm_response, extra
      FROM audit_log ${whereSql}
      ORDER BY ts DESC, id DESC
      LIMIT ? OFFSET ?`,
