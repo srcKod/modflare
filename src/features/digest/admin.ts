@@ -131,15 +131,18 @@ async function handleDigestAction(
       error: string | null;
     }>();
   if (!row) return json({ error: 'Not found' }, 404);
-  // Status gate per action: save/publish/discard need a draft; retry needs a
-  // failed row (plan §11.4's regenerate promise for failed sends). Anything
-  // else is final.
-  // Discard also applies to failed rows: a failed run has no way back (retry
-  // only makes sense while the news is still fresh) and would otherwise
-  // accumulate in the panel forever with no dismiss action.
-  const needDraft = action === 'save' || action === 'publish';
-  if (needDraft && row.status !== 'draft') {
+  // Status gate per action: save/publish need a draft; retry needs a failed
+  // row (plan §11.4's regenerate promise for failed sends). Anything else is
+  // final.
+  // Discard and save also apply to failed rows: a failed run keeps its body,
+  // so it must stay editable (fix a bad link, then retry) and dismissable.
+  // Otherwise failures accumulate in the panel with no way to act on them.
+  const draftOnly = action === 'publish';
+  if (draftOnly && row.status !== 'draft') {
     return json({ error: `Row is ${row.status}; only drafts are mutable` }, 409);
+  }
+  if (action === 'save' && row.status !== 'draft' && row.status !== 'failed') {
+    return json({ error: `Row is ${row.status}; only drafts and failed rows can be edited` }, 409);
   }
   if (action === 'discard' && row.status !== 'draft' && row.status !== 'failed') {
     return json({ error: `Row is ${row.status}; only drafts and failed rows can be discarded` }, 409);
@@ -167,7 +170,8 @@ async function handleDigestAction(
     }
     if (payload.body.length > 20_000) return json({ error: 'body too long' }, 400);
     await env.DB.prepare(
-      `UPDATE digest_posts SET body = ?, edited_at = ? WHERE id = ? AND status = 'draft'`,
+      `UPDATE digest_posts SET body = ?, edited_at = ?
+       WHERE id = ? AND status IN ('draft', 'failed')`,
     )
       .bind(payload.body, new Date().toISOString(), id)
       .run();

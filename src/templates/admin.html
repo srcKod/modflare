@@ -47,6 +47,7 @@
   <div class="pagination">
     <button id="prev">‹ Prev</button>
     <span class="info" id="page-info"></span>
+    <span class="dg-pages" id="log-pages"></span>
     <button id="next">Next ›</button>
   </div>
   </section>
@@ -149,22 +150,25 @@
       </div>
     </div>
 
-    <h3 class="dg-h">Pending drafts</h3>
+    <div class="dg-section-head">
+      <h3 class="dg-h">Pending drafts</h3>
+      <div class="dg-cleanup">
+        <button type="button" id="dg-cleanup" title="Mark failed runs older than the chosen age as discarded">
+          Clean up stale failed runs
+        </button>
+        <label class="info" for="dg-cleanup-days">older than</label>
+        <input id="dg-cleanup-days" type="number" min="1" max="365" value="7" style="width:62px">
+        <span class="info">days</span>
+      </div>
+    </div>
+    <p class="dg-note" id="dg-gen-failed" hidden></p>
     <div class="table-wrap">
-    <table class="dg-table">
+    <table class="dg-table dg-drafts-table">
       <thead><tr>
         <th>Slot</th><th>Type</th><th>Domain</th><th>Title</th><th>Preview</th><th id="th-run">Run (UTC)</th><th>Size</th><th>Actions</th>
       </tr></thead>
       <tbody id="dg-drafts"><tr class="empty"><td colspan="8">Loading…</td></tr></tbody>
     </table>
-    </div>
-    <div class="dg-cleanup">
-      <button type="button" id="dg-cleanup" title="Mark failed runs older than the chosen age as discarded">
-        Clean up stale failed runs
-      </button>
-      <label class="info" for="dg-cleanup-days">older than</label>
-      <input id="dg-cleanup-days" type="number" min="1" max="365" value="7" style="width:70px">
-      <span class="info">days</span>
     </div>
 
     <h3 class="dg-h">Published</h3>

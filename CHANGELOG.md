@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Digest panel page numbers**: the Published table now renders a page-number
   strip (first, last, current ±2, with ellipses) so a page can be selected
   directly instead of clicking *Next* repeatedly. The API now returns
-  `total_pages` / `has_prev` alongside the existing `has_more`.
+  `total_pages` / `has_prev` alongside the existing `has_more`. The audit log
+  table reuses the same strip, and its info line reads `Page N of M`.
 - **Dismiss failed digest runs**: failed rows were permanent — retry only makes
   sense while a run's news is still current, so stale failures accumulated
   with no way to clear them. Each failed row now has a *Discard* action, and a
@@ -20,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   N days (default 7). Both mark rows `discarded` rather than deleting them, so
   slot uniqueness and the audit trail survive; bulk cleanup writes one
   `news_failed_cleanup` audit row.
+- **LLM failure classification**: a failed run now records whether the failure
+  was `transient` (429/5xx, timeout — retry later), `config` (401/403/404 or
+  empty output — the deployment is wrong), `payload` (400/422 — the provider
+  rejected the request shape) or `unknown`. Failed runs read
+  `llm_error:503 (transient)` instead of an opaque code, and the audit
+  `news_error` entry carries `failure_kind`, so "wait and retry" and "fix your
+  model config" are distinguishable at a glance.
 
 ### Changed
 
@@ -54,6 +62,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `body` is empty (an LLM generation failure, not a send failure) now
   returns a clear 409 message instead of sending an empty post to the
   channel. The user must discard the row and regenerate the slot.
+- **Audit Details panel can show `extra` again**: `GET /api/logs` never
+  selected the `extra` column, so every row's Details panel had nothing to
+  render even though the data was stored (the provider error body, slot,
+  failure kind). Longer machine strings now collapse behind a `show error` /
+  `show raw` block instead of being dumped inline, and a model reply that is
+  not valid JSON (e.g. `unparseable_digest (finish=length)`) is shown in the
+  same collapsible viewer rather than as flat text. `extra.raw` is suppressed
+  when it merely duplicates the already-rendered `llm_response`.
+- **Generation failures no longer crowd Pending drafts**: a run whose LLM call
+  failed produces no title and no body, so it has nothing to review, edit or
+  retry. Those rows were removed from the drafts table (they remain in the
+  audit log at `level: error`) and are summarised in a single line above it.
+  Failed *sends*, which do have a body, keep Edit/Retry.
 - **Admin panel and worker root no longer answer "Method Not Allowed"**:
   `GET /admin` used to fall through to the webhook branch when
   `ADMIN_PANEL_TOKEN` was unset, surfacing a misleading `405` for a browser

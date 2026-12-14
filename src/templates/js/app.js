@@ -132,6 +132,37 @@ function idCell(handle, name, id){
  * Single-column flowing layout: metadata bar, identity, message bubble,
  * reason, LLM attribution, fun_response callout, raw JSON toggle.
  */
+/**
+ * Collapsible block for raw machine output (provider error bodies, truncated
+ * model replies). Reuses the `{} raw` details widget so long JSON is always
+ * one click away instead of dumped inline as text.
+ */
+function rawBlock(text,label){
+  return '<details class="d-raw"><summary>'+esc(label||'raw')+'</summary><pre>'+
+    esc(prettyMaybeJson(text))+'</pre></details>';
+}
+/**
+ * Pretty-print a string that is JSON; return it unchanged otherwise. Model
+ * replies truncated by the token cap are usually *invalid* JSON (cut
+ * mid-string), so this degrades to the raw text instead of throwing.
+ */
+function prettyMaybeJson(text){
+  const s=String(text==null?'':text).trim();
+  if(!/^[[{]/.test(s)) return s;
+  try{ return JSON.stringify(JSON.parse(s),null,2); }catch{ return s; }
+}
+/**
+ * Is `extra.raw` just a truncated copy of the model reply we already render?
+ * The pipeline caps `extra.raw` at 1200 chars and appends "…" when it cuts.
+ * Comparing with that ellipsis stripped tells us the block would be redundant.
+ */
+function duplicatesLlmResponse(raw,llmResponse){
+  if(typeof raw!=='string'||typeof llmResponse!=='string')return false;
+  const trimmed=String(llmResponse).trim();
+  if(!trimmed)return false;
+  const candidate=raw.replace(/…$/,'').trim();
+  return candidate.length>0 && trimmed.startsWith(candidate);
+}
 function detailsBody(row){
   const v=x=>x==null||x===''?'—':x;
   const fmtTs=fmtT(row.ts);
@@ -176,11 +207,26 @@ function detailsBody(row){
   // 5b — structured detail (slot, engines, hints, post ids…): the audit
   // trail stores machine context in `extra`, and without rendering it a
   // warning like engines_failed shows a bare code with no actionable detail.
+  // Long machine strings (provider error bodies, raw model output) collapse
+  // behind a summary so the panel stays scannable but the evidence is one
+  // click away.
   if(row.extra){
     let det=null;
     try{ det=typeof row.extra==='string'?JSON.parse(row.extra):row.extra; }catch{}
-    if(det&&typeof det==='object'&&!Array.isArray(det)) parts.push(kvTable(det));
-    else if(det!=null&&det!=='') parts.push('<div class="d-why">'+esc(String(det))+'</div>');
+    if(det&&typeof det==='object'&&!Array.isArray(det)){
+      const small={},big=[];
+      for(const[k,val]of Object.entries(det)){
+        // `extra.raw` is a capped copy of the model reply that is already
+        // rendered from `llm_response` below; showing both produced two
+        // near-identical raw blocks differing only by the truncation ellipsis.
+        if(k==='raw'&&duplicatesLlmResponse(val,row.llm_response))continue;
+        if(typeof val==='string'&&val.length>120) big.push([k,val]);
+        else small[k]=val;
+      }
+      if(Object.keys(small).length) parts.push(kvTable(small));
+      for(const[k,val]of big) parts.push(rawBlock(val,k==='detail'?'show error':'show '+k));
+    }
+    else if(det!=null&&det!=='') parts.push(rawBlock(String(det)));
   }
   // 6 — LLM verdict + fun_response
   if(row.llm_response){
@@ -203,9 +249,13 @@ function detailsBody(row){
       if(parsed.fun_response){
         parts.push('<div class="d-fun">'+esc(parsed.fun_response)+'</div>');
       }
-      parts.push('<details class="d-raw"><summary>raw</summary><pre>'+esc(JSON.stringify(parsed,null,2))+'</pre></details>');
+      parts.push(rawBlock(JSON.stringify(parsed,null,2),'raw'));
     } else {
-      parts.push('<div class="d-why">'+esc(v(row.llm_response))+'</div>');
+      // Truncated replies (`unparseable_digest (finish=length)`) are usually
+      // invalid JSON — show the text in the same collapsible raw widget
+      // instead of dumping it inline, so long output stays readable.
+      parts.push('<div class="d-why">— model reply could not be parsed as JSON</div>');
+      parts.push(rawBlock(row.llm_response,'show raw output'));
     }
   } else {
     parts.push('<div class="d-why" style="font-style:italic">— no LLM call for this event</div>');
@@ -275,9 +325,16 @@ async function loadRows(){
     });
   }
   document.getElementById('page-info').textContent=
-    'Page '+page+(d.has_more?' (more)':'');
+    'Page '+page+' of '+Math.max(1,Math.ceil((d.count||0)/perPage));
   document.getElementById('prev').disabled=page<=1;
   document.getElementById('next').disabled=!d.has_more;
+  // Same page-number strip as the Digest table: jumping to a far page should
+  // not require pressing Next repeatedly (the audit log is the longest table).
+  renderPageStrip(
+    document.getElementById('log-pages'), page,
+    Math.ceil((d.count||0)/perPage),
+    (p)=>{page=p;loadRows();},
+  );
 }
 function apply(){page=1;loadRows();loadStats();}
 document.getElementById('apply').addEventListener('click',apply);
@@ -535,27 +592,36 @@ const DG_PER_PAGE=20;
  * Page-number strip: first, last, current ±2, with ellipses for the gaps.
  * Lets an operator jump straight to page 8 instead of pressing Next eight
  * times, while keeping the control short on large result sets.
+ *
+ * Shared by both panel tables (audit log + digest) so the pagination behaves
+ * identically; callers pass the container and a navigate callback.
  */
-function dgRenderPages(totalPages){
-  dgTotalPages=Math.max(1,totalPages||1);
-  const wrap=document.getElementById('dg-pages');
-  if(!wrap)return;
-  const win=new Set([1,dgTotalPages]);
-  for(let p=dgPage-2;p<=dgPage+2;p++){if(p>=1&&p<=dgTotalPages)win.add(p);}
+function renderPageStrip(wrap, current, totalPages, onGoto){
+  const total=Math.max(1,totalPages||1);
+  if(!wrap)return total;
+  const win=new Set([1,total]);
+  for(let p=current-2;p<=current+2;p++){if(p>=1&&p<=total)win.add(p);}
   const pages=[...win].sort((a,b)=>a-b);
   let html='';
   let prev=0;
   for(const p of pages){
     if(prev&&p-prev>1)html+='<span class="dg-gap">…</span>';
-    html+='<button type="button" class="dg-page'+(p===dgPage?' is-current':'')+'" data-dg-goto="'+p+'"'+
-      (p===dgPage?' aria-current="page"':'')+'>'+p+'</button>';
+    html+='<button type="button" class="dg-page'+(p===current?' is-current':'')+'" data-goto="'+p+'"'+
+      (p===current?' aria-current="page"':'')+'>'+p+'</button>';
     prev=p;
   }
   wrap.innerHTML=html;
-  wrap.querySelectorAll('[data-dg-goto]').forEach(b=>b.addEventListener('click',()=>{
-    const p=Number(b.getAttribute('data-dg-goto'));
-    if(p>=1&&p<=dgTotalPages&&p!==dgPage){dgPage=p;loadDigest();}
+  wrap.querySelectorAll('[data-goto]').forEach(b=>b.addEventListener('click',()=>{
+    const p=Number(b.getAttribute('data-goto'));
+    if(p>=1&&p<=total&&p!==current)onGoto(p);
   }));
+  return total;
+}
+function dgRenderPages(totalPages){
+  dgTotalPages=renderPageStrip(
+    document.getElementById('dg-pages'), dgPage, totalPages,
+    (p)=>{dgPage=p;loadDigest();},
+  );
 }
 function dgFilterParams(){
   const p=new URLSearchParams();
@@ -626,10 +692,26 @@ async function loadDigest(){
     else if(d.auto_publish){warnNotice('Auto-publish is ON — runs publish directly. Drafts below are from earlier manual/failed runs or can be created by turning auto-publish off.');}
     else{notice.hidden=false;notice.textContent='Auto-publish is OFF — new runs are stored as drafts and must be approved here.';}
     const drafts=(d.rows||[]).filter(x=>x.status==='draft');
-    // Failed runs surface alongside drafts with a Retry action (re-send the
-    // stored body, no LLM) — otherwise a failed send is invisible and final.
-    const failed=(d.rows||[]).filter(x=>x.status==='failed');
+    // Failed runs split by whether they have anything to act on:
+    //  - with a body: a real draft whose send failed → Retry/Edit belong here.
+    //  - body-less: the LLM never generated anything (no title, no body). They
+    //    cannot be retried or edited, so they only padded the review queue;
+    //    they stay visible as a count line and in the audit log (news_error).
+    const allFailed=(d.rows||[]).filter(x=>x.status==='failed');
+    const failed=allFailed.filter(x=>(x.body_len||0)>0);
+    const failedNoBody=allFailed.length-failed.length;
     const actionable=[...drafts,...failed];
+    // Generation failures cannot be acted on here (no title/body to retry or
+    // edit), so surface them as a count rather than table rows. The reason
+    // lives in the audit log at level error.
+    const genNote=document.getElementById('dg-gen-failed');
+    if(genNote){
+      genNote.hidden=failedNoBody===0;
+      genNote.textContent=failedNoBody
+        ?(failedNoBody+' run'+(failedNoBody===1?'':'s')+
+          ' failed before generating anything (no draft to review) — see the Audit log for the model error.')
+        :'';
+    }
     const f=dgFilterParams();
     const fDomain=f.get('domain'),fType=f.get('type');
     const shownDrafts=actionable.filter(x=>
@@ -643,14 +725,26 @@ async function loadDigest(){
         '<td class="mono">'+esc(row.slot_key)+'</td>'+
         '<td>'+typeBadge(row.type)+'</td>'+
         '<td>'+domainBadge(row.domain)+'</td>'+
-        '<td><div class="primary">'+(row.status==='failed'&&row.error?esc(row.error):esc(row.title||'—'))+'</div></td>'+
+        // Only body-bearing failures reach this table, so a failed row always
+        // has a real title; the note distinguishes "send failed" from a normal
+        // draft. Generation failures (no title/body) are counted separately.
+        '<td><div class="primary">'+esc(row.title||'—')+'</div>'+
+          (row.status==='failed'?'<div class="secondary dg-failed">failed to send</div>':'')+'</td>'+
         '<td><div class="reason">'+renderTgHtml(row.preview||'')+'</div></td>'+
         '<td class="mono">'+esc(fmtT(row.run_at))+'</td>'+
         '<td class="mono">'+esc(row.body_len||0)+' ch</td>'+
         (row.status==='failed'
           ?'<td class="dg-actions">'+
-             '<button type="button" class="details-btn" data-dg-retry="'+row.id+'" title="'+esc(row.error||'Re-send this failed post')+'">Retry</button>'+
-             '<button type="button" class="details-btn dg-danger" data-dg-discard="'+row.id+'" title="Dismiss this failed run — stale news cannot be retried meaningfully">Discard</button>'+
+             // Body-less failures (LLM never generated) keep only Discard: the
+             // title cell already says "generation failed", and Retry is
+             // rejected server-side for an empty body, so offering it (or an
+             // editor with nothing to edit) would only produce a guaranteed
+             // error.
+             (row.body_len>0
+               ?'<button type="button" class="details-btn" data-dg-edit="'+row.id+'" title="Edit the failed draft">Edit</button>'+
+                '<button type="button" class="details-btn" data-dg-retry="'+row.id+'" title="'+esc(row.error||'Re-send this failed post')+'">Retry</button>'
+               :'')+
+             '<button type="button" class="details-btn dg-danger" data-dg-discard="'+row.id+'" title="Dismiss this failed run">Discard</button>'+
            '</td>'
           :'<td><button type="button" class="details-btn" data-dg-edit="'+row.id+'">Edit</button></td>')+
       '</tr>').join('');
@@ -819,7 +913,8 @@ document.getElementById('dg-save').addEventListener('click',async()=>{
   if(!dgCurrent)return;
   const r=await dgPost('/api/digest/drafts/'+dgCurrent.id+'/save',{body:document.getElementById('dg-body').value});
   const st=document.getElementById('dg-editor-status');
-  st.textContent=r.ok?'Saved ✓':'Save failed ('+r.status+')';
+  const dd=await r.json().catch(()=>({}));
+  st.textContent=r.ok?'Saved ✓':'Save failed ('+(dd.error||r.status)+')';
   if(r.ok)renderEditorMeta();
 });
 document.getElementById('dg-restore').addEventListener('click',()=>{

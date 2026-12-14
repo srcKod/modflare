@@ -226,6 +226,87 @@ describe('POST /api/digest/drafts/:id/discard — failed rows', () => {
   });
 });
 
+describe('POST /api/digest/drafts/:id/save — failed rows', () => {
+  /** DB stub whose acted-on row has the given status. */
+  function saveEnv(status: string) {
+    const updates: unknown[][] = [];
+    const db = {
+      prepare(sql: string) {
+        const stmt = {
+          bind: (...a: unknown[]) => {
+            if (sql.includes('UPDATE')) updates.push(a);
+            return stmt;
+          },
+          async first() {
+            return {
+              id: 7,
+              slot_key: '2026-12-01T09:headlines',
+              type: 'daily',
+              title: 'real draft title',
+              body: 'original body',
+              status,
+              target_chat_id: '-1001',
+              body_original: 'original body',
+              error: status === 'failed' ? 'llm_error:503' : null,
+            };
+          },
+          async all() {
+            return { results: [] };
+          },
+          async run() {
+            return { meta: { changes: 1 } };
+          },
+        };
+        return stmt;
+      },
+    };
+    return {
+      env: {
+        ADMIN_PANEL_PATH: '/admin',
+        DB: db,
+        LOG_ENABLED: 'true',
+        LOG_LEVEL: 'debug',
+      } as unknown as Env,
+      updates,
+    };
+  }
+
+  async function save(env: Env, body = 'edited body') {
+    const res = await route('POST', '/api/digest/drafts/7/save').handler(
+      new Request(`${ORIGIN}/admin/api/digest/drafts/7/save`, {
+        method: 'POST',
+        headers: csrfHeaders(),
+        body: JSON.stringify({ body }),
+      }),
+      env,
+    );
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  }
+
+  it('lets a failed row be edited (fix the body, then retry)', async () => {
+    const { env, updates } = saveEnv('failed');
+    const { status, body } = await save(env);
+    expect(status).toBe(200);
+    expect(body.ok).toBe(true);
+    // The UPDATE must actually match failed rows, not silently write nothing.
+    expect(updates.length).toBe(1);
+    expect(updates[0][0]).toBe('edited body');
+  });
+
+  it('still refuses to edit a published row', async () => {
+    const { env, updates } = saveEnv('published');
+    const { status } = await save(env);
+    expect(status).toBe(409);
+    expect(updates.length).toBe(0);
+  });
+
+  it('still edits a draft', async () => {
+    const { env } = saveEnv('draft');
+    const { status } = await save(env);
+    expect(status).toBe(200);
+  });
+});
+
 describe('POST /api/digest/cleanup — bulk stale failures', () => {
   function cleanupEnv(changes: number) {
     const bound: unknown[][] = [];
